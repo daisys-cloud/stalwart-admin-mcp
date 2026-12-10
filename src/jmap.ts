@@ -26,7 +26,7 @@ export interface StalwartClientOptions {
 }
 
 export class StalwartClient {
-  private readonly baseUrl: string;
+  readonly baseUrl: string;
   private readonly token: string;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
@@ -113,4 +113,39 @@ export class StalwartClient {
     const [[, args]] = await this.call([[`${type}/get`, { ids, ...(properties ? { properties } : {}) }, "g"]]);
     return (args.list as JmapObject[]) ?? [];
   }
+
+  /** Create one object; returns its server id. Throws JmapError with the server's reason if rejected. */
+  async create(type: string, object: Record<string, unknown>): Promise<string> {
+    const args = await this.set(type, { create: { new: object } });
+    const created = (args.created as Record<string, { id: string }> | undefined)?.new;
+    if (!created) throw setError("create", type, (args.notCreated as Record<string, unknown> | undefined)?.new);
+    return created.id;
+  }
+
+  /** Patch one object (JMAP patch syntax, e.g. {"aliases/2": {...}} or {"aliases/2": null}). */
+  async update(type: string, id: string, patch: Record<string, unknown>): Promise<void> {
+    const args = await this.set(type, { update: { [id]: patch } });
+    const failed = (args.notUpdated as Record<string, unknown> | undefined)?.[id];
+    if (failed || !(args.updated && id in (args.updated as object))) throw setError("update", type, failed);
+  }
+
+  async destroy(type: string, id: string): Promise<void> {
+    const args = await this.set(type, { destroy: [id] });
+    if (!((args.destroyed as string[] | undefined) ?? []).includes(id)) {
+      throw setError("destroy", type, (args.notDestroyed as Record<string, unknown> | undefined)?.[id]);
+    }
+  }
+
+  private async set(type: string, args: Record<string, unknown>) {
+    const [[, res]] = await this.call([[`${type}/set`, args, "s"]]);
+    return res;
+  }
+}
+
+function setError(op: string, type: string, reason: unknown) {
+  const r = (reason ?? {}) as { type?: string; description?: string; properties?: string[] };
+  const detail = [r.type, r.description, r.properties?.length ? `properties: ${r.properties.join(", ")}` : ""]
+    .filter(Boolean)
+    .join(" – ");
+  return new JmapError(`${type} ${op} rejected${detail ? `: ${detail}` : ""}`, reason);
 }

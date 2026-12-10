@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { checkZone, OPTIONAL_TYPES, parseZoneFile } from "./dns.js";
+import { overall, runHealthChecks } from "./health.js";
 import type { JmapObject, StalwartClient } from "./jmap.js";
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: true } as const;
@@ -42,7 +43,7 @@ function summarizeAccount(a: JmapObject, domains: Map<string, string>) {
   };
 }
 
-export function registerTools(server: McpServer, client: StalwartClient) {
+export function registerTools(server: McpServer, client: StalwartClient, healthNames: string[] = []) {
   server.registerTool(
     "list_domains",
     {
@@ -201,5 +202,94 @@ export function registerTools(server: McpServer, client: StalwartClient) {
       annotations: READ_ONLY,
     },
     async () => json(await client.list("x:MailingList")),
+  );
+
+  server.registerTool(
+    "server_health",
+    {
+      title: "Mail server health check",
+      description:
+        "Check the mail server from outside: reverse DNS, TLS certificates (expiry), reachable ports, DNS blocklists, and the size of the outbound queue. Returns overall status ok/warn/fail plus every single check – suitable for a dashboard.",
+      annotations: READ_ONLY,
+    },
+    async () => {
+      const host = new URL(client.baseUrl).hostname;
+      const [checks, queue] = await Promise.all([
+        runHealthChecks(host, healthNames),
+        client.list("x:QueuedMessage", { limit: 500 }).catch(() => null),
+      ]);
+      if (queue) {
+        checks.push({
+          check: "Outbound queue",
+          status: queue.length > 50 ? "fail" : queue.length > 10 ? "warn" : "ok",
+          detail: `${queue.length} message(s) waiting`,
+        });
+      }
+      return json({ host, checkedAt: new Date().toISOString(), status: overall(checks), checks });
+    },
+  );
+
+  server.registerTool(
+    "mail_overview",
+    {
+      title: "Mail server statistics",
+      description:
+        "Statistics for a dashboard: per domain the number of mailboxes, aliases and forwarding addresses and the storage used, plus totals, largest mailboxes, queue size and blocked IPs.",
+      annotations: READ_ONLY,
+    },
+    async () => {
+      const [domains, accounts, lists, queue, blocked] = await Promise.all([
+        client.list("x:Domain", { properties: ["name", "createdAt"] }),
+        client.list("x:Account"),
+        client.list("x:MailingList"),
+        client.list("x:QueuedMessage", { properties: ["id"] }).catch(() => []),
+        client.list("x:BlockedIp", { properties: ["id"] }).catch(() => []),
+      ]);
+      const names = new Map(domains.map((d) => [d.id, String(d.name)]));
+      const perDomain = new Map(
+        domains.map((d) => [d.id, { domain: String(d.name), mailboxes: 0, aliases: 0, forwards: 0, storageMb: 0 }]),
+      );
+      const users = accounts.filter((a) => a["@type"] === "User");
+      for (const a of users) {
+        const row = perDomain.get(String(a.domainId));
+        if (row) {
+          row.mailboxes++;
+          row.storageMb += Number(a.usedDiskQuota ?? 0) / 1e6;
+        }
+        for (const al of values<{ domainId: string }>(a.aliases)) {
+          const r = perDomain.get(al.domainId);
+          if (r) r.aliases++;
+        }
+      }
+      for (const l of lists) {
+        const row = perDomain.get(String(l.domainId));
+        if (row) row.forwards++;
+      }
+      const rows = [...perDomain.values()].map((r) => ({ ...r, storageMb: Math.round(r.storageMb * 10) / 10 }));
+      const totalMb = rows.reduce((s, r) => s + r.storageMb, 0);
+      return json({
+        generatedAt: new Date().toISOString(),
+        totals: {
+          domains: domains.length,
+          mailboxes: users.length,
+          aliases: rows.reduce((s, r) => s + r.aliases, 0),
+          forwards: lists.length,
+          storageMb: Math.round(totalMb * 10) / 10,
+          queuedMessages: queue.length,
+          blockedIps: blocked.length,
+        },
+        domains: rows.sort((a, b) => a.domain.localeCompare(b.domain)),
+        largestMailboxes: users
+          .map((a) => ({
+            address: a.emailAddress ?? `${a.name}@${names.get(String(a.domainId)) ?? "?"}`,
+            storageMb: Math.round(Number(a.usedDiskQuota ?? 0) / 1e5) / 10,
+            quotaMb: (a.quotas as Record<string, number> | undefined)?.maxDiskQuota
+              ? Math.round((a.quotas as Record<string, number>).maxDiskQuota / 1048576)
+              : null,
+          }))
+          .sort((a, b) => b.storageMb - a.storageMb)
+          .slice(0, 10),
+      });
+    },
   );
 }

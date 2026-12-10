@@ -1,0 +1,406 @@
+// Changing tools (opt-in via STALWART_ENABLE_WRITE=1). Every tool works in two steps:
+// called without confirmToken it only validates and returns a preview plus a token;
+// called again with the same arguments and that token it executes the change.
+import { randomBytes } from "node:crypto";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import type { Confirmer } from "./confirm.js";
+import { parseZoneFile } from "./dns.js";
+import type { JmapObject, StalwartClient } from "./jmap.js";
+
+const CHANGE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } as const;
+const DESTRUCTIVE = { ...CHANGE, destructiveHint: true } as const;
+const confirmToken = z
+  .string()
+  .optional()
+  .describe("Leave empty for a preview. To execute, repeat the call with identical arguments and the token from the preview.");
+
+type Alias = { name: string; domainId: string; enable?: boolean; description?: string };
+
+function json(data: unknown) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
+}
+
+function splitAddress(address: string) {
+  const at = address.lastIndexOf("@");
+  return { local: address.slice(0, at).toLowerCase(), domain: address.slice(at + 1).toLowerCase() };
+}
+
+/** Random initial password: 20 chars from an unambiguous alphabet (~115 bits). */
+export function generatePassword(length = 20): string {
+  const alphabet = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = randomBytes(length * 2);
+  let out = "";
+  for (const b of bytes) {
+    if (b < 256 - (256 % alphabet.length)) out += alphabet[b % alphabet.length];
+    if (out.length === length) break;
+  }
+  return out;
+}
+
+/** Snapshot of everything that can own an address: accounts (primary + aliases) and mailing lists. */
+class Directory {
+  private constructor(
+    readonly domains: JmapObject[],
+    readonly accounts: JmapObject[],
+    readonly lists: JmapObject[],
+  ) {}
+
+  static async load(client: StalwartClient) {
+    const [domains, accounts, lists] = await Promise.all([
+      client.list("x:Domain", { properties: ["name"] }),
+      client.list("x:Account"),
+      client.list("x:MailingList"),
+    ]);
+    return new Directory(domains, accounts, lists);
+  }
+
+  domainId(name: string) {
+    return this.domains.find((d) => String(d.name).toLowerCase() === name.toLowerCase())?.id;
+  }
+
+  domainName(id: unknown) {
+    return String(this.domains.find((d) => d.id === id)?.name ?? "?");
+  }
+
+  aliasesOf(obj: JmapObject): [string, Alias][] {
+    return Object.entries((obj.aliases ?? {}) as Record<string, Alias>);
+  }
+
+  private addressOf(obj: JmapObject) {
+    return String(obj.emailAddress ?? `${obj.name}@${this.domainName(obj.domainId)}`).toLowerCase();
+  }
+
+  /** Who owns this address, if anyone. */
+  owner(address: string): { kind: "account" | "alias" | "forward" | "forward-alias"; obj: JmapObject; key?: string } | undefined {
+    const a = address.toLowerCase();
+    for (const [kind, objs] of [["account", this.accounts], ["forward", this.lists]] as const) {
+      for (const obj of objs) {
+        if (this.addressOf(obj) === a) return { kind, obj };
+        for (const [key, al] of this.aliasesOf(obj)) {
+          if (`${al.name}@${this.domainName(al.domainId)}`.toLowerCase() === a) {
+            return { kind: kind === "account" ? "alias" : "forward-alias", obj, key };
+          }
+        }
+      }
+    }
+    return undefined;
+  }
+
+  account(address: string) {
+    const o = this.owner(address);
+    if (o?.kind !== "account") throw new Error(`${address} is not a mailbox on this server${o ? ` (it is a ${o.kind})` : ""}`);
+    return o.obj;
+  }
+
+  forward(address: string) {
+    const o = this.owner(address);
+    if (o?.kind !== "forward") throw new Error(`${address} is not a forwarding address on this server${o ? ` (it is a ${o.kind})` : ""}`);
+    return o.obj;
+  }
+
+  requireFree(address: string) {
+    const o = this.owner(address);
+    if (o) throw new Error(`${address} is already in use (${o.kind} of ${this.addressOf(o.obj)})`);
+  }
+
+  requireDomain(name: string) {
+    const id = this.domainId(name);
+    if (!id) throw new Error(`Domain ${name} is not configured on this server – create it first with create_domain`);
+    return id;
+  }
+}
+
+export function registerAdminTools(server: McpServer, client: StalwartClient, confirmer: Confirmer) {
+  /** Shared two-step flow. `plan` validates and describes the change; `run` performs it. */
+  function twoStep<A extends object>(
+    name: string,
+    plan: (args: A, dir: Directory) => Promise<{ summary: string; details?: unknown; run: () => Promise<unknown> }>,
+  ) {
+    return async (args: A & { confirmToken?: string }) => {
+      try {
+        const { confirmToken: token, ...rest } = args;
+        const dir = await Directory.load(client);
+        const p = await plan(args, dir);
+        if (!token) {
+          return json({
+            preview: p.summary,
+            details: p.details,
+            confirmToken: confirmer.issue(name, rest),
+            next: "Show this preview to the user. Only after they agree, call the same tool again with identical arguments plus confirmToken (valid 10 minutes).",
+          });
+        }
+        if (!confirmer.verify(name, rest, token)) {
+          return json({ error: "confirmToken is invalid, expired or the arguments changed – request a new preview." });
+        }
+        return json({ done: p.summary, result: await p.run() });
+      } catch (e) {
+        return { ...json({ error: e instanceof Error ? e.message : String(e) }), isError: true };
+      }
+    };
+  }
+
+  server.registerTool(
+    "create_domain",
+    {
+      title: "Create a mail domain",
+      description:
+        "Add an email domain to the server (DKIM keys are generated automatically). Returns the DNS records the domain owner must set. Optionally routes postmaster@<domain> to an existing mailbox.",
+      inputSchema: {
+        domain: z.string().min(3).describe("e.g. example.com"),
+        postmasterMailbox: z.string().email().optional().describe("Existing mailbox that should receive postmaster@<domain>"),
+        confirmToken,
+      },
+      annotations: CHANGE,
+    },
+    twoStep("create_domain", async ({ domain, postmasterMailbox }: { domain: string; postmasterMailbox?: string }, dir) => {
+      const name = domain.toLowerCase().replace(/\.$/, "");
+      if (!/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(name)) throw new Error(`${domain} is not a valid domain name`);
+      if (dir.domainId(name)) throw new Error(`Domain ${name} already exists`);
+      const pmAccount = postmasterMailbox ? dir.account(postmasterMailbox) : undefined;
+      return {
+        summary: `Create domain ${name}${pmAccount ? ` and route postmaster@${name} to ${postmasterMailbox}` : ""}`,
+        run: async () => {
+          const id = await client.create("x:Domain", {
+            name,
+            certificateManagement: { "@type": "Manual" },
+            dnsManagement: { "@type": "Manual" },
+            reportAddressUri: "mailto:postmaster",
+          });
+          if (pmAccount) {
+            const next = nextKey(dir.aliasesOf(pmAccount));
+            await client.update("x:Account", pmAccount.id, { [`aliases/${next}`]: { name: "postmaster", domainId: id, enable: true } });
+          }
+          const [d] = await client.get("x:Domain", [id], ["dnsZoneFile"]);
+          const records = parseZoneFile(String(d?.dnsZoneFile ?? "")).filter((r) =>
+            r.type === "MX" || (r.type === "TXT" && /^(v=spf1|v=DKIM1|v=DMARC1)/.test(r.value)),
+          );
+          return { domainId: id, dnsRecordsToSet: records };
+        },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "create_mailbox",
+    {
+      title: "Create a mailbox",
+      description:
+        "Create a mailbox (user account). A random initial password is generated and returned ONCE in the result – hand it to the user and ask them to change it in webmail.",
+      inputSchema: {
+        address: z.string().email(),
+        displayName: z.string().max(100).optional(),
+        quotaMb: z.number().int().min(1).max(1_000_000).optional().describe("Mailbox size limit in MB (default: unlimited)"),
+        confirmToken,
+      },
+      annotations: CHANGE,
+    },
+    twoStep("create_mailbox", async ({ address, displayName, quotaMb }: { address: string; displayName?: string; quotaMb?: number }, dir) => {
+      const { local, domain } = splitAddress(address);
+      const domainId = dir.requireDomain(domain);
+      dir.requireFree(address);
+      return {
+        summary: `Create mailbox ${local}@${domain}${displayName ? ` (${displayName})` : ""}${quotaMb ? `, quota ${quotaMb} MB` : ""} with a generated initial password`,
+        run: async () => {
+          const password = generatePassword();
+          const id = await client.create("x:Account", {
+            "@type": "User",
+            name: local,
+            domainId,
+            ...(displayName ? { description: displayName } : {}),
+            ...(quotaMb ? { quotas: { maxDiskQuota: quotaMb * 1024 * 1024 } } : {}),
+            credentials: { "0": { "@type": "Password", secret: password } },
+          });
+          return {
+            accountId: id,
+            address: `${local}@${domain}`,
+            initialPassword: password,
+            note: "Shown only once. Server for mail apps: IMAP and SMTP on the mail server host name, user name = full address.",
+          };
+        },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "reset_mailbox_password",
+    {
+      title: "Reset a mailbox password",
+      description: "Replace the password of a mailbox with a new random one, returned ONCE. Existing logins with the old password stop working.",
+      inputSchema: { address: z.string().email(), confirmToken },
+      annotations: DESTRUCTIVE,
+    },
+    twoStep("reset_mailbox_password", async ({ address }: { address: string }, dir) => {
+      const acc = dir.account(address);
+      const creds = Object.entries((acc.credentials ?? {}) as Record<string, { "@type"?: string }>);
+      const key = creds.find(([, c]) => c["@type"] === "Password")?.[0];
+      return {
+        summary: `Set a new random password for ${address} (the old one stops working immediately)`,
+        run: async () => {
+          const password = generatePassword();
+          await client.update(
+            "x:Account",
+            acc.id,
+            key !== undefined
+              ? { [`credentials/${key}/secret`]: password }
+              : { [`credentials/${nextKey(creds)}`]: { "@type": "Password", secret: password } },
+          );
+          return { address, newPassword: password, note: "Shown only once." };
+        },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "add_alias",
+    {
+      title: "Add an alias to a mailbox",
+      description: "Make an additional address deliver into an existing mailbox (e.g. info@example.com → anna@example.com). The alias domain must exist on the server.",
+      inputSchema: { mailbox: z.string().email(), alias: z.string().email(), confirmToken },
+      annotations: CHANGE,
+    },
+    twoStep("add_alias", async ({ mailbox, alias }: { mailbox: string; alias: string }, dir) => {
+      const acc = dir.account(mailbox);
+      const { local, domain } = splitAddress(alias);
+      const domainId = dir.requireDomain(domain);
+      dir.requireFree(alias);
+      return {
+        summary: `Deliver ${local}@${domain} into mailbox ${mailbox}`,
+        run: async () => {
+          await client.update("x:Account", acc.id, {
+            [`aliases/${nextKey(dir.aliasesOf(acc))}`]: { name: local, domainId, enable: true },
+          });
+          return { mailbox, alias: `${local}@${domain}` };
+        },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "remove_alias",
+    {
+      title: "Remove an alias",
+      description: "Stop accepting mail for an alias address (of a mailbox or a forwarding address). Mail to it will bounce afterwards.",
+      inputSchema: { alias: z.string().email(), confirmToken },
+      annotations: DESTRUCTIVE,
+    },
+    twoStep("remove_alias", async ({ alias }: { alias: string }, dir) => {
+      const o = dir.owner(alias);
+      if (!o || !o.key) throw new Error(`${alias} is not an alias${o ? ` (it is a ${o.kind} – use the delete tool for that)` : ""}`);
+      const type = o.kind === "alias" ? "x:Account" : "x:MailingList";
+      return {
+        summary: `Remove alias ${alias} from ${String(o.obj.emailAddress)}`,
+        run: async () => {
+          await client.update(type, o.obj.id, { [`aliases/${o.key}`]: null });
+          return { removed: alias };
+        },
+      };
+    }),
+  );
+
+  const recipientsSchema = z.array(z.string().email()).min(1).max(50);
+
+  server.registerTool(
+    "create_forward",
+    {
+      title: "Create a forwarding address",
+      description:
+        "Create an address without mailbox that forwards every message to one or more recipients (internal or external, e.g. info@example.com → owner@gmail.com).",
+      inputSchema: { address: z.string().email(), recipients: recipientsSchema, description: z.string().max(100).optional(), confirmToken },
+      annotations: CHANGE,
+    },
+    twoStep(
+      "create_forward",
+      async ({ address, recipients, description }: { address: string; recipients: string[]; description?: string }, dir) => {
+        const { local, domain } = splitAddress(address);
+        const domainId = dir.requireDomain(domain);
+        dir.requireFree(address);
+        return {
+          summary: `Forward ${local}@${domain} → ${recipients.join(", ")} (no mailbox)`,
+          run: async () => {
+            const id = await client.create("x:MailingList", {
+              name: local,
+              domainId,
+              recipients: Object.fromEntries(recipients.map((r) => [r.toLowerCase(), true])),
+              ...(description ? { description } : {}),
+            });
+            return { id, address: `${local}@${domain}`, recipients };
+          },
+        };
+      },
+    ),
+  );
+
+  server.registerTool(
+    "update_forward",
+    {
+      title: "Change forwarding recipients",
+      description: "Replace the recipient list of an existing forwarding address.",
+      inputSchema: { address: z.string().email(), recipients: recipientsSchema, confirmToken },
+      annotations: CHANGE,
+    },
+    twoStep("update_forward", async ({ address, recipients }: { address: string; recipients: string[] }, dir) => {
+      const list = dir.forward(address);
+      const before = Object.keys((list.recipients ?? {}) as object);
+      return {
+        summary: `Forward ${address} → ${recipients.join(", ")} (was: ${before.join(", ") || "none"})`,
+        run: async () => {
+          await client.update("x:MailingList", list.id, {
+            recipients: Object.fromEntries(recipients.map((r) => [r.toLowerCase(), true])),
+          });
+          return { address, recipients };
+        },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "delete_forward",
+    {
+      title: "Delete a forwarding address",
+      description: "Delete a forwarding address (and its aliases). Mail to it will bounce afterwards.",
+      inputSchema: { address: z.string().email(), confirmToken },
+      annotations: DESTRUCTIVE,
+    },
+    twoStep("delete_forward", async ({ address }: { address: string }, dir) => {
+      const list = dir.forward(address);
+      return {
+        summary: `Delete forwarding address ${address} (currently → ${Object.keys((list.recipients ?? {}) as object).join(", ")})`,
+        run: async () => {
+          await client.destroy("x:MailingList", list.id);
+          return { deleted: address };
+        },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "delete_mailbox",
+    {
+      title: "Delete a mailbox",
+      description: "Permanently delete a mailbox including all stored mail and its aliases. Cannot be undone.",
+      inputSchema: { address: z.string().email(), confirmToken },
+      annotations: DESTRUCTIVE,
+    },
+    twoStep("delete_mailbox", async ({ address }: { address: string }, dir) => {
+      const acc = dir.account(address);
+      if ((acc.roles as { "@type"?: string } | undefined)?.["@type"] === "Admin") {
+        throw new Error(`${address} is an administrator account – delete it in the Stalwart web interface if really intended`);
+      }
+      const aliases = dir.aliasesOf(acc).map(([, a]) => `${a.name}@${dir.domainName(a.domainId)}`);
+      const mb = Math.round(Number(acc.usedDiskQuota ?? 0) / 1e5) / 10;
+      return {
+        summary: `PERMANENTLY delete mailbox ${address} with ${mb} MB of stored mail${aliases.length ? ` and aliases ${aliases.join(", ")}` : ""}. This cannot be undone.`,
+        details: { storedMb: mb, aliases },
+        run: async () => {
+          await client.destroy("x:Account", acc.id);
+          return { deleted: address };
+        },
+      };
+    }),
+  );
+}
+
+function nextKey(entries: [string, unknown][]) {
+  return entries.reduce((max, [k]) => Math.max(max, Number(k) + 1), 0);
+}
