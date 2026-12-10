@@ -1,0 +1,205 @@
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { checkZone, OPTIONAL_TYPES, parseZoneFile } from "./dns.js";
+import type { JmapObject, StalwartClient } from "./jmap.js";
+
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: true } as const;
+
+function json(data: unknown) {
+  return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
+}
+
+function values<T>(map: unknown): T[] {
+  return map && typeof map === "object" ? (Object.values(map) as T[]) : [];
+}
+
+async function domainNames(client: StalwartClient) {
+  const domains = await client.list("x:Domain", { properties: ["name"] });
+  return new Map(domains.map((d) => [d.id, String(d.name)]));
+}
+
+async function findDomain(client: StalwartClient, name: string): Promise<JmapObject> {
+  const domains = await client.list("x:Domain");
+  const domain = domains.find((d) => String(d.name).toLowerCase() === name.toLowerCase());
+  if (!domain) throw new Error(`Domain ${name} is not configured on this server`);
+  return domain;
+}
+
+function summarizeAccount(a: JmapObject, domains: Map<string, string>) {
+  const domain = domains.get(String(a.domainId)) ?? "?";
+  return {
+    id: a.id,
+    type: a["@type"],
+    address: a.emailAddress ?? `${a.name}@${domain}`,
+    description: a.description ?? null,
+    aliases: values<{ name: string; domainId: string; enable: boolean }>(a.aliases).map(
+      (al) => `${al.name}@${domains.get(al.domainId) ?? "?"}${al.enable === false ? " (disabled)" : ""}`,
+    ),
+    roles: (a.roles as { "@type"?: string } | undefined)?.["@type"] ?? null,
+    usedDiskQuota: a.usedDiskQuota ?? null,
+    quotas: a.quotas ?? {},
+    createdAt: a.createdAt,
+  };
+}
+
+export function registerTools(server: McpServer, client: StalwartClient) {
+  server.registerTool(
+    "list_domains",
+    {
+      title: "List mail domains",
+      description: "List all email domains configured on the Stalwart server with certificate, DKIM and DNS management mode.",
+      annotations: READ_ONLY,
+    },
+    async () => {
+      const domains = await client.list("x:Domain");
+      return json(
+        domains.map((d) => ({
+          id: d.id,
+          name: d.name,
+          enabled: d.enable,
+          catchAll: d.catchAllAddress ?? null,
+          certificate: (d.certificateManagement as { "@type"?: string })?.["@type"],
+          dkim: (d.dkimManagement as { "@type"?: string })?.["@type"],
+          dns: (d.dnsManagement as { "@type"?: string })?.["@type"],
+          createdAt: d.createdAt,
+        })),
+      );
+    },
+  );
+
+  server.registerTool(
+    "list_accounts",
+    {
+      title: "List mail accounts",
+      description:
+        "List user/group accounts with their primary address and aliases. Optionally restrict to one domain (e.g. example.com).",
+      inputSchema: { domain: z.string().optional().describe("Only accounts of this domain") },
+      annotations: READ_ONLY,
+    },
+    async ({ domain }) => {
+      const [accounts, domains] = await Promise.all([client.list("x:Account"), domainNames(client)]);
+      const rows = accounts.map((a) => summarizeAccount(a, domains));
+      return json(domain ? rows.filter((r) => String(r.address).toLowerCase().endsWith(`@${domain.toLowerCase()}`)) : rows);
+    },
+  );
+
+  server.registerTool(
+    "find_address",
+    {
+      title: "Find which account receives an address",
+      description: "Look up which account owns an email address, either as primary address or as alias.",
+      inputSchema: { address: z.string().email() },
+      annotations: READ_ONLY,
+    },
+    async ({ address }) => {
+      const [accounts, domains] = await Promise.all([client.list("x:Account"), domainNames(client)]);
+      const needle = address.toLowerCase();
+      const hits = accounts
+        .map((a) => summarizeAccount(a, domains))
+        .filter((r) => String(r.address).toLowerCase() === needle || r.aliases.some((al) => al.toLowerCase().startsWith(needle)));
+      return json(hits.length ? hits : { found: false, address });
+    },
+  );
+
+  server.registerTool(
+    "list_dkim_keys",
+    {
+      title: "List DKIM keys",
+      description: "List DKIM signing keys per domain with selector, algorithm and rotation stage (private keys are never returned).",
+      annotations: READ_ONLY,
+    },
+    async () => {
+      const [keys, domains] = await Promise.all([
+        client.list("x:DkimSignature", { properties: ["domainId", "selector", "stage", "createdAt", "@type"] }),
+        domainNames(client),
+      ]);
+      return json(
+        keys.map((k) => ({
+          id: k.id,
+          domain: domains.get(String(k.domainId)) ?? k.domainId,
+          selector: k.selector,
+          algorithm: k["@type"] ?? null,
+          stage: k.stage,
+          createdAt: k.createdAt,
+        })),
+      );
+    },
+  );
+
+  server.registerTool(
+    "get_dns_records",
+    {
+      title: "Get required DNS records for a domain",
+      description:
+        "Return the DNS records Stalwart expects for a domain (MX, SPF, DKIM, DMARC, MTA-STS, SRV, ...). TLSA and CAA are omitted unless includeOptional is true.",
+      inputSchema: {
+        domain: z.string(),
+        includeOptional: z.boolean().default(false).describe("Also include TLSA and CAA records"),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ domain, includeOptional }) => {
+      const d = await findDomain(client, domain);
+      const records = parseZoneFile(String(d.dnsZoneFile ?? "")).filter(
+        (r) => includeOptional || !OPTIONAL_TYPES.has(r.type),
+      );
+      return json(records);
+    },
+  );
+
+  server.registerTool(
+    "check_dns",
+    {
+      title: "Check a domain's live DNS against Stalwart",
+      description:
+        "Resolve every record Stalwart expects for a domain and report which are ok, missing or different in public DNS.",
+      inputSchema: {
+        domain: z.string(),
+        includeOptional: z.boolean().default(false),
+        resolvers: z.array(z.string()).optional().describe("DNS servers to ask, e.g. the domain's authoritative nameserver IPs"),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ domain, includeOptional, resolvers }) => {
+      const d = await findDomain(client, domain);
+      const checks = await checkZone(String(d.dnsZoneFile ?? ""), { includeOptional, resolvers });
+      const summary = {
+        ok: checks.filter((c) => c.status === "ok").length,
+        missing: checks.filter((c) => c.status === "missing").length,
+        different: checks.filter((c) => c.status === "different").length,
+      };
+      return json({ domain, summary, problems: checks.filter((c) => c.status !== "ok"), ok: checks.filter((c) => c.status === "ok").map((c) => `${c.type} ${c.name}`) });
+    },
+  );
+
+  server.registerTool(
+    "list_queue",
+    {
+      title: "List outbound mail queue",
+      description: "List messages waiting in the delivery queue (sender, recipients, next retry, last error).",
+      inputSchema: { limit: z.number().int().min(1).max(500).default(50) },
+      annotations: READ_ONLY,
+    },
+    async ({ limit }) => json(await client.list("x:QueuedMessage", { limit })),
+  );
+
+  server.registerTool(
+    "list_blocked_ips",
+    {
+      title: "List blocked IP addresses",
+      description: "List IP addresses or networks currently blocked by the server (e.g. after failed logins).",
+      annotations: READ_ONLY,
+    },
+    async () => json(await client.list("x:BlockedIp")),
+  );
+
+  server.registerTool(
+    "list_mailing_lists",
+    {
+      title: "List mailing lists",
+      description: "List mailing lists / distribution lists and their recipients.",
+      annotations: READ_ONLY,
+    },
+    async () => json(await client.list("x:MailingList")),
+  );
+}

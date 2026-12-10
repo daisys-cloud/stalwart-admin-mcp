@@ -1,0 +1,116 @@
+// Minimal client for Stalwart's JMAP management API (v1.x).
+// Management objects live in the `urn:stalwart:jmap` capability and are named `x:<Type>`.
+
+export const JMAP_CORE = "urn:ietf:params:jmap:core";
+export const JMAP_STALWART = "urn:stalwart:jmap";
+
+export type JmapObject = Record<string, unknown> & { id: string };
+
+type MethodCall = [string, Record<string, unknown>, string];
+type MethodResponse = [string, Record<string, unknown>, string];
+
+export class JmapError extends Error {
+  constructor(
+    message: string,
+    readonly details?: unknown,
+  ) {
+    super(message);
+  }
+}
+
+export interface StalwartClientOptions {
+  baseUrl: string;
+  token: string;
+  timeoutMs?: number;
+  fetchImpl?: typeof fetch;
+}
+
+export class StalwartClient {
+  private readonly baseUrl: string;
+  private readonly token: string;
+  private readonly timeoutMs: number;
+  private readonly fetchImpl: typeof fetch;
+  private session?: Promise<{ apiUrl: string; accountId: string }>;
+
+  constructor(opts: StalwartClientOptions) {
+    this.baseUrl = opts.baseUrl.replace(/\/+$/, "");
+    this.token = opts.token;
+    this.timeoutMs = opts.timeoutMs ?? 20_000;
+    this.fetchImpl = opts.fetchImpl ?? fetch;
+  }
+
+  private async http(url: string, init: RequestInit = {}): Promise<unknown> {
+    const res = await this.fetchImpl(url, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        Accept: "application/json",
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+      },
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      throw new JmapError(`HTTP ${res.status} from ${new URL(url).pathname}`, text.slice(0, 500));
+    }
+    return JSON.parse(text);
+  }
+
+  private getSession() {
+    this.session ??= (async () => {
+      const s = (await this.http(`${this.baseUrl}/jmap/session`)) as {
+        apiUrl?: string;
+        primaryAccounts?: Record<string, string>;
+      };
+      const accountId = s.primaryAccounts?.[JMAP_STALWART];
+      if (!accountId) {
+        throw new JmapError(
+          "Session has no urn:stalwart:jmap account – is this a Stalwart v1.x server and does the key have management permissions?",
+        );
+      }
+      // Use the configured base URL instead of the advertised one, so a reverse proxy cannot redirect the token.
+      return { apiUrl: `${this.baseUrl}/jmap/`, accountId };
+    })();
+    return this.session;
+  }
+
+  async call(calls: MethodCall[]): Promise<MethodResponse[]> {
+    const { apiUrl, accountId } = await this.getSession();
+    const body = {
+      using: [JMAP_CORE, JMAP_STALWART],
+      methodCalls: calls.map(([name, args, tag]) => [name, { accountId, ...args }, tag]),
+    };
+    const res = (await this.http(apiUrl, { method: "POST", body: JSON.stringify(body) })) as {
+      methodResponses?: MethodResponse[];
+    };
+    const responses = res.methodResponses ?? [];
+    for (const [name, args] of responses) {
+      if (name === "error") {
+        throw new JmapError(`JMAP error: ${String(args.type)}`, args);
+      }
+    }
+    return responses;
+  }
+
+  /** Query all ids of a type and fetch the objects in one round trip. */
+  async list(type: string, opts: { filter?: unknown; properties?: string[]; limit?: number } = {}) {
+    const responses = await this.call([
+      [`${type}/query`, { ...(opts.filter ? { filter: opts.filter } : {}), limit: opts.limit ?? 500 }, "q"],
+      [
+        `${type}/get`,
+        {
+          "#ids": { resultOf: "q", name: `${type}/query`, path: "/ids" },
+          ...(opts.properties ? { properties: opts.properties } : {}),
+        },
+        "g",
+      ],
+    ]);
+    const get = responses.find(([name]) => name === `${type}/get`);
+    return ((get?.[1].list as JmapObject[] | undefined) ?? []) as JmapObject[];
+  }
+
+  async get(type: string, ids: string[], properties?: string[]) {
+    const [[, args]] = await this.call([[`${type}/get`, { ids, ...(properties ? { properties } : {}) }, "g"]]);
+    return (args.list as JmapObject[]) ?? [];
+  }
+}
