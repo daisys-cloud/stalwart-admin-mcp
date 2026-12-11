@@ -570,7 +570,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
     {
       title: "Set a mailbox's storage limit",
       description:
-        "Set, change or remove the storage limit of a mailbox. When the limit is reached, new mail is rejected and the sender gets a bounce. 1 MB = 1,048,576 bytes, 1 GB = 1024 MB. Use list_quota_usage to see current usage.",
+        "Set, change or remove the storage limit of a mailbox. When the limit is reached, new mail is not delivered: with Stalwart's default settings it is accepted, kept in the delivery queue with a temporary error ('mailbox over quota') and retried, and the sender only gets a bounce when the queue gives up on it (by default after several days). It is delivered if space is freed before that. 1 MB = 1,048,576 bytes, 1 GB = 1024 MB. Use list_quota_usage to see current usage.",
       inputSchema: {
         mailbox: z.string().email(),
         size: z.number().positive().max(1_000_000).optional().describe("New limit in `unit`; leave out together with remove=true to remove the limit"),
@@ -594,7 +594,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
         if (remove && usage.quotaMb === null) throw new Error(`${mailbox} has no storage limit`);
         const percentNew = bytes ? Math.round((used / bytes) * 1000) / 10 : null;
         const warnings = bytes && bytes <= used
-          ? [`The new limit is below the storage already used (${usage.usedMb} MB): the mailbox is full at once and new mail will be rejected until mail is deleted.`]
+          ? [`The new limit is below the storage already used (${usage.usedMb} MB): the mailbox is full at once and new mail waits in the delivery queue (and eventually bounces) until mail is deleted.`]
           : percentNew !== null && percentNew >= 80
             ? [`The mailbox would already be at ${percentNew} % of the new limit.`]
             : [];

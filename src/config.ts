@@ -1,7 +1,7 @@
 // Settings shared by the stdio (index.ts) and HTTP (http.ts) entry points.
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
-export const VERSION = "1.3.0";
+export const VERSION = "1.3.1";
 
 export function envList(name: string): string[] {
   return (process.env[name] ?? "")

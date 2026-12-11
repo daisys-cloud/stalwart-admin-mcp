@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1 – 2026-12-11
+
+- `set_mailbox_quota`: corrected description – mail for a full mailbox is not rejected at once but kept in the delivery queue with a temporary error ("mailbox over quota"); the sender gets a bounce only when the queue gives up on it
+
 ## 1.3.0 – 2026-12-11
 
 - `list_quota_usage`: storage used against the limit per mailbox, grouped by a threshold (default 80 %)

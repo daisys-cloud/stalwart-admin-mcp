@@ -47,7 +47,7 @@ These tools are annotated `readOnlyHint: true`.
 | `unblock_ip` | Remove an IP / network from the block list and reload it |
 | `set_mailbox_forwarding` / `remove_mailbox_forwarding` | Forward a mailbox's incoming mail, with or without keeping a copy; spam is not forwarded by default |
 | `set_out_of_office` / `disable_out_of_office` | Automatic out-of-office reply, optionally for a period (standard JMAP vacation response, also visible to the user in webmail) |
-| `set_mailbox_quota` | Set, change or remove a mailbox's storage limit (MB or GB); the preview shows old → new and the usage in percent of the new limit, and warns if the limit is below the current usage |
+| `set_mailbox_quota` | Set, change or remove a mailbox's storage limit (MB or GB); the preview shows old → new and the usage in percent of the new limit, and warns if the limit is below the current usage. Mail for a full mailbox is not rejected right away: it waits in the delivery queue with a temporary error and bounces only when the queue gives up on it |
 | `disable_mailbox` / `enable_mailbox` | Lock a mailbox (no login on any protocol; optionally also reject incoming mail) and unlock it again; refuses accounts that may have administrator rights |
 | `retry_queued_message` / `cancel_queued_message` | Deliver a queued message now, or remove it from the queue |
 
