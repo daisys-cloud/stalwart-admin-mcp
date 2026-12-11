@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.0 – 2026-12-11
+
+- `set_mailbox_forwarding` / `remove_mailbox_forwarding` / `get_mailbox_forwarding`: forward a mailbox with or without keeping a copy, via Stalwart mail rules; spam (score ≥ 50) is not forwarded by default
+- `StalwartClient`: per-account objects (`accountId`) for list/create/update/destroy
+
 ## 1.0.0 – 2026-12-11
 
 First public release.

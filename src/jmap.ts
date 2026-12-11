@@ -92,13 +92,18 @@ export class StalwartClient {
     return responses;
   }
 
-  /** Query all ids of a type and fetch the objects in one round trip. */
-  async list(type: string, opts: { filter?: unknown; properties?: string[]; limit?: number } = {}) {
+  /**
+   * Query all ids of a type and fetch the objects in one round trip.
+   * `accountId` addresses per-account objects (e.g. x:MailRule) of another account; default is the management account.
+   */
+  async list(type: string, opts: { filter?: unknown; properties?: string[]; limit?: number; accountId?: string } = {}) {
+    const acc = opts.accountId ? { accountId: opts.accountId } : {};
     const responses = await this.call([
-      [`${type}/query`, { ...(opts.filter ? { filter: opts.filter } : {}), limit: opts.limit ?? 500 }, "q"],
+      [`${type}/query`, { ...acc, ...(opts.filter ? { filter: opts.filter } : {}), limit: opts.limit ?? 500 }, "q"],
       [
         `${type}/get`,
         {
+          ...acc,
           "#ids": { resultOf: "q", name: `${type}/query`, path: "/ids" },
           ...(opts.properties ? { properties: opts.properties } : {}),
         },
@@ -115,29 +120,29 @@ export class StalwartClient {
   }
 
   /** Create one object; returns its server id. Throws JmapError with the server's reason if rejected. */
-  async create(type: string, object: Record<string, unknown>): Promise<string> {
-    const args = await this.set(type, { create: { new: object } });
+  async create(type: string, object: Record<string, unknown>, accountId?: string): Promise<string> {
+    const args = await this.set(type, { create: { new: object } }, accountId);
     const created = (args.created as Record<string, { id: string }> | undefined)?.new;
     if (!created) throw setError("create", type, (args.notCreated as Record<string, unknown> | undefined)?.new);
     return created.id;
   }
 
   /** Patch one object (JMAP patch syntax, e.g. {"aliases/2": {...}} or {"aliases/2": null}). */
-  async update(type: string, id: string, patch: Record<string, unknown>): Promise<void> {
-    const args = await this.set(type, { update: { [id]: patch } });
+  async update(type: string, id: string, patch: Record<string, unknown>, accountId?: string): Promise<void> {
+    const args = await this.set(type, { update: { [id]: patch } }, accountId);
     const failed = (args.notUpdated as Record<string, unknown> | undefined)?.[id];
     if (failed || !(args.updated && id in (args.updated as object))) throw setError("update", type, failed);
   }
 
-  async destroy(type: string, id: string): Promise<void> {
-    const args = await this.set(type, { destroy: [id] });
+  async destroy(type: string, id: string, accountId?: string): Promise<void> {
+    const args = await this.set(type, { destroy: [id] }, accountId);
     if (!((args.destroyed as string[] | undefined) ?? []).includes(id)) {
       throw setError("destroy", type, (args.notDestroyed as Record<string, unknown> | undefined)?.[id]);
     }
   }
 
-  private async set(type: string, args: Record<string, unknown>) {
-    const [[, res]] = await this.call([[`${type}/set`, args, "s"]]);
+  private async set(type: string, args: Record<string, unknown>, accountId?: string) {
+    const [[, res]] = await this.call([[`${type}/set`, { ...(accountId ? { accountId } : {}), ...args }, "s"]]);
     return res;
   }
 }

@@ -6,6 +6,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import type { Confirmer } from "./confirm.js";
 import { parseZoneFile } from "./dns.js";
+import { forwardingRule, loadRules } from "./forwarding.js";
 import type { JmapObject, StalwartClient } from "./jmap.js";
 
 const CHANGE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } as const;
@@ -426,6 +427,73 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
           // Stalwart keeps the block list in memory; without a reload the deleted entry stays effective.
           await client.create("x:Action", { "@type": "ReloadBlockedIps" });
           return { unblocked: entry.address };
+        },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "set_mailbox_forwarding",
+    {
+      title: "Forward a mailbox",
+      description:
+        "Forward all incoming mail of a mailbox to other addresses (internal or external), with or without keeping a copy in the mailbox. Mail recognised as spam is not forwarded by default (it stays in the mailbox's Junk folder). Replaces an existing forwarding set up by this tool. Existing mail is not affected.",
+      inputSchema: {
+        mailbox: z.string().email(),
+        to: z.array(z.string().email()).min(1).max(20).describe("Addresses to forward to"),
+        keepCopy: z.boolean().describe("true: also keep the message in the mailbox; false: forward only"),
+        skipSpam: z.boolean().default(true).describe("Do not forward mail with a high spam score (recommended, protects the sender reputation)"),
+        confirmToken,
+      },
+      annotations: CHANGE,
+    },
+    twoStep(
+      "set_mailbox_forwarding",
+      async ({ mailbox, to, keepCopy, skipSpam }: { mailbox: string; to: string[]; keepCopy: boolean; skipSpam: boolean }, dir) => {
+        const acc = dir.account(mailbox);
+        if (to.some((t) => t.toLowerCase() === mailbox.toLowerCase())) throw new Error("A mailbox cannot forward to itself");
+        const { managed, forwarding, otherRedirects } = await loadRules(client, acc.id);
+        const warnings = [
+          ...(otherRedirects.length
+            ? [`The mailbox has other rules that redirect mail too: ${otherRedirects.map((r) => `${r.name} → ${r.to?.join(", ")}`).join("; ")}`]
+            : []),
+          ...(skipSpam ? [] : ["Spam will be forwarded as well, which can hurt the server's reputation at the receiving provider."]),
+        ];
+        return {
+          summary: `Forward mail for ${mailbox} → ${to.join(", ")} (${keepCopy ? "keep a copy in the mailbox" : "forward only, no copy kept"}${skipSpam ? ", spam is not forwarded" : ""})${forwarding ? `, replacing the current forwarding → ${forwarding.to.join(", ")}` : ""}`,
+          details: { current: forwarding ?? null, warnings },
+          run: async () => {
+            const rule = forwardingRule(to, keepCopy, skipSpam);
+            if (managed) await client.update("x:MailRule", managed.id, rule, acc.id);
+            else await client.create("x:MailRule", rule, acc.id);
+            return { mailbox, to, keepCopy, skipSpam };
+          },
+        };
+      },
+    ),
+  );
+
+  server.registerTool(
+    "remove_mailbox_forwarding",
+    {
+      title: "Stop forwarding a mailbox",
+      description: "Remove the forwarding set up with set_mailbox_forwarding. Mail is delivered into the mailbox again.",
+      inputSchema: { mailbox: z.string().email(), confirmToken },
+      annotations: CHANGE,
+    },
+    twoStep("remove_mailbox_forwarding", async ({ mailbox }: { mailbox: string }, dir) => {
+      const acc = dir.account(mailbox);
+      const { managed, forwarding, otherRedirects } = await loadRules(client, acc.id);
+      if (!managed || !forwarding) {
+        throw new Error(
+          `${mailbox} has no forwarding managed by this tool${otherRedirects.length ? ` (other redirecting rules exist: ${otherRedirects.map((r) => r.name).join(", ")} – change them in webmail)` : ""}`,
+        );
+      }
+      return {
+        summary: `Stop forwarding ${mailbox} → ${forwarding.to.join(", ")}; new mail stays in the mailbox`,
+        run: async () => {
+          await client.destroy("x:MailRule", managed.id, acc.id);
+          return { mailbox, forwarding: "removed" };
         },
       };
     }),

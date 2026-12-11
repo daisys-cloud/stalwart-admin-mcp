@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { checkZone, OPTIONAL_TYPES, parseZoneFile } from "./dns.js";
+import { loadRules } from "./forwarding.js";
 import { overall, runHealthChecks } from "./health.js";
 import type { JmapObject, StalwartClient } from "./jmap.js";
 
@@ -99,6 +100,24 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
         .map((a) => summarizeAccount(a, domains))
         .filter((r) => String(r.address).toLowerCase() === needle || r.aliases.some((al) => al.toLowerCase().startsWith(needle)));
       return json(hits.length ? hits : { found: false, address });
+    },
+  );
+
+  server.registerTool(
+    "get_mailbox_forwarding",
+    {
+      title: "Show a mailbox's forwarding",
+      description:
+        "Show whether a mailbox forwards its mail (to which addresses, with or without copy, spam excluded or not), including other mail rules of the mailbox that redirect mail.",
+      inputSchema: { mailbox: z.string().email() },
+      annotations: READ_ONLY,
+    },
+    async ({ mailbox }) => {
+      const accounts = await client.list("x:Account");
+      const acc = accounts.find((a) => String(a.emailAddress).toLowerCase() === mailbox.toLowerCase());
+      if (!acc) return { ...json({ error: `${mailbox} is not a mailbox on this server (aliases: use find_address)` }), isError: true };
+      const { forwarding, otherRedirects, rules } = await loadRules(client, acc.id);
+      return json({ mailbox, forwarding: forwarding ?? null, otherRedirectingRules: otherRedirects, totalRules: rules.length });
     },
   );
 

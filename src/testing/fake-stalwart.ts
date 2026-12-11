@@ -12,6 +12,11 @@ export class FakeStalwart {
   readonly calls: string[] = [];
   private nextId = 1;
 
+  /** Objects of another account (per-account types like x:MailRule) are stored under "<type>@<accountId>". */
+  private key(type: string, accountId: unknown) {
+    return accountId && accountId !== "a" ? `${type}@${String(accountId)}` : type;
+  }
+
   seed(type: string, ...objects: Omit<Obj, "id">[]) {
     return objects.map((o) => {
       const id = `${type.replace("x:", "").toLowerCase()}${this.nextId++}`;
@@ -20,8 +25,8 @@ export class FakeStalwart {
     });
   }
 
-  all(type: string) {
-    return [...this.table(type).values()];
+  all(type: string, accountId?: string) {
+    return [...this.table(this.key(type, accountId)).values()];
   }
 
   client() {
@@ -42,7 +47,8 @@ export class FakeStalwart {
     const methodResponses = methodCalls.map(([name, args, tag]) => {
       this.calls.push(name);
       const [type, method] = name.split("/");
-      const res = this.method(type, method, this.resolveRefs(args, results));
+      const resolved = this.resolveRefs(args, results);
+      const res = this.method(this.key(type, resolved.accountId), method, resolved);
       results[tag] = res;
       return [name, res, tag];
     });
@@ -67,7 +73,7 @@ export class FakeStalwart {
     }
     const res: Record<string, unknown> = {};
     for (const [key, obj] of Object.entries((args.create ?? {}) as Record<string, Record<string, unknown>>)) {
-      const id = `${type.replace("x:", "").toLowerCase()}${this.nextId++}`;
+      const id = `${type.replace(/^x:|@.*$/g, "").toLowerCase()}${this.nextId++}`;
       const created = { ...structuredClone(obj), id };
       // Mimic Stalwart: accounts and lists get a computed emailAddress.
       if ((type === "x:Account" || type === "x:MailingList") && obj.domainId) {

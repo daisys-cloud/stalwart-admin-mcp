@@ -69,6 +69,16 @@ try {
   r = await confirmed("reset_mailbox_password", { address: `test1@${domain}` });
   expect("reset_mailbox_password", !r.isError && /^[A-Za-z0-9]{20}$/.test(r.data.result?.newPassword ?? ""), mask(r.data));
 
+  r = await confirmed("set_mailbox_forwarding", { mailbox: `test1@${domain}`, to: ["nobody@example.com"], keepCopy: false });
+  expect("set_mailbox_forwarding", !r.isError && r.data.done, r.data);
+  r = await call("get_mailbox_forwarding", { mailbox: `test1@${domain}` });
+  expect("get_mailbox_forwarding", r.data.forwarding?.to?.[0] === "nobody@example.com" && r.data.forwarding.keepCopy === false && r.data.forwarding.skipSpam, r.data);
+  r = await confirmed("set_mailbox_forwarding", { mailbox: `test1@${domain}`, to: ["nobody@example.com"], keepCopy: true });
+  r = await call("get_mailbox_forwarding", { mailbox: `test1@${domain}` });
+  expect("set_mailbox_forwarding replaces the rule", r.data.forwarding?.keepCopy === true && r.data.totalRules === 1, r.data);
+  r = await confirmed("remove_mailbox_forwarding", { mailbox: `test1@${domain}` });
+  expect("remove_mailbox_forwarding", !r.isError && r.data.done, r.data);
+
   r = await confirmed("remove_alias", { alias: `info@${domain}` });
   expect("remove_alias", !r.isError && r.data.done, r.data);
   r = await confirmed("delete_forward", { address: `fw@${domain}` });

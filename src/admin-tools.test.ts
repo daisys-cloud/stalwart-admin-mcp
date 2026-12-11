@@ -130,6 +130,51 @@ describe("unblock_ip", () => {
   });
 });
 
+describe("mailbox forwarding", () => {
+  const rules = () => fake.all("x:MailRule", account("anna@example.com")!.id);
+
+  it("sets, shows, replaces and removes a forwarding rule in the mailbox's account", async () => {
+    await confirmed("set_mailbox_forwarding", { mailbox: "anna@example.com", to: ["Anna@Gmail.com"], keepCopy: false });
+    expect(rules()).toHaveLength(1);
+    expect(rules()[0]).toMatchObject({
+      actions: { redirect: { addresses: { "anna@gmail.com": true }, keepCopy: false } },
+      conditions: { matchNone: { "0": { "@type": "SpamScore", percent: 50 } } },
+    });
+    expect(fake.all("x:MailRule")).toHaveLength(0); // not in the management account
+
+    const shown = await call("get_mailbox_forwarding", { mailbox: "anna@example.com" });
+    expect(shown.data.forwarding).toMatchObject({ to: ["anna@gmail.com"], keepCopy: false, skipSpam: true });
+
+    const preview = await call("set_mailbox_forwarding", { mailbox: "anna@example.com", to: ["a@b.de"], keepCopy: true, skipSpam: false });
+    expect(preview.data.preview).toMatch(/replacing the current forwarding → anna@gmail\.com/);
+    expect((preview.data.details as { warnings: string[] }).warnings.join()).toMatch(/Spam will be forwarded/);
+    await call("set_mailbox_forwarding", { mailbox: "anna@example.com", to: ["a@b.de"], keepCopy: true, skipSpam: false, confirmToken: preview.data.confirmToken });
+    expect(rules()).toHaveLength(1);
+    expect(rules()[0]).toMatchObject({ actions: { redirect: { addresses: { "a@b.de": true }, keepCopy: true } }, conditions: {} });
+
+    await confirmed("remove_mailbox_forwarding", { mailbox: "anna@example.com" });
+    expect(rules()).toHaveLength(0);
+    expect((await call("remove_mailbox_forwarding", { mailbox: "anna@example.com" })).data.error).toMatch(/no forwarding/);
+  });
+
+  it("warns about other redirecting rules and leaves them alone", async () => {
+    fake.seed(`x:MailRule@${account("anna@example.com")!.id}`, {
+      name: "Own rule",
+      actions: { redirect: { addresses: { "boss@example.org": true }, keepCopy: true } },
+    });
+    const preview = await call("set_mailbox_forwarding", { mailbox: "anna@example.com", to: ["a@b.de"], keepCopy: true });
+    expect((preview.data.details as { warnings: string[] }).warnings.join()).toMatch(/Own rule → boss@example\.org/);
+    await call("set_mailbox_forwarding", { mailbox: "anna@example.com", to: ["a@b.de"], keepCopy: true, confirmToken: preview.data.confirmToken });
+    expect(rules().map((r) => r.name)).toEqual(["Own rule", "Forwarding (managed by stalwart-admin-mcp)"]);
+  });
+
+  it("rejects forwarding to itself and unknown mailboxes", async () => {
+    expect((await call("set_mailbox_forwarding", { mailbox: "anna@example.com", to: ["anna@example.com"], keepCopy: true })).data.error).toMatch(/itself/);
+    expect((await call("set_mailbox_forwarding", { mailbox: "info@example.com", to: ["a@b.de"], keepCopy: true })).data.error).toMatch(/not a mailbox/);
+    expect((await call("get_mailbox_forwarding", { mailbox: "nobody@example.com" })).isError).toBe(true);
+  });
+});
+
 describe("read-only tools", () => {
   it("mail_overview counts mailboxes, aliases, forwards and storage per domain", async () => {
     const { data } = await call("mail_overview");
