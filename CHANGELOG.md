@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.0 – 2026-12-11
+
+- `set_out_of_office` / `disable_out_of_office` / `get_out_of_office`: automatic out-of-office reply for a mailbox, optionally for a period (JMAP VacationResponse)
+
 ## 1.1.0 – 2026-12-11
 
 - `set_mailbox_forwarding` / `remove_mailbox_forwarding` / `get_mailbox_forwarding`: forward a mailbox with or without keeping a copy, via Stalwart mail rules; spam (score ≥ 50) is not forwarded by default

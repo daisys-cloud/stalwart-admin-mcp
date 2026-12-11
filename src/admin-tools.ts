@@ -7,6 +7,7 @@ import { z } from "zod";
 import type { Confirmer } from "./confirm.js";
 import { parseZoneFile } from "./dns.js";
 import { forwardingRule, loadRules } from "./forwarding.js";
+import { describePeriod, toUtcDate } from "./vacation.js";
 import type { JmapObject, StalwartClient } from "./jmap.js";
 
 const CHANGE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } as const;
@@ -471,6 +472,68 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
         };
       },
     ),
+  );
+
+  server.registerTool(
+    "set_out_of_office",
+    {
+      title: "Set an out-of-office reply",
+      description:
+        "Switch on an automatic out-of-office reply for a mailbox, optionally limited to a period. Each sender gets the reply at most once every few days; mailing lists and automated mail are not answered. Replaces an existing out-of-office text.",
+      inputSchema: {
+        mailbox: z.string().email(),
+        message: z.string().min(1).max(2000).describe("Plain-text reply"),
+        subject: z.string().max(200).optional().describe("Subject of the reply (default: the original subject with a prefix)"),
+        from: z.string().optional().describe("Start, YYYY-MM-DD (00:00 UTC) or ISO 8601 date-time; default: now"),
+        until: z.string().optional().describe("End, YYYY-MM-DD (until 23:59 UTC) or ISO 8601 date-time; default: until switched off"),
+        confirmToken,
+      },
+      annotations: CHANGE,
+    },
+    twoStep(
+      "set_out_of_office",
+      async (
+        { mailbox, message, subject, from, until }: { mailbox: string; message: string; subject?: string; from?: string; until?: string },
+        dir,
+      ) => {
+        const acc = dir.account(mailbox);
+        const fromDate = from ? toUtcDate(from, false) : null;
+        const toDate = until ? toUtcDate(until, true) : null;
+        if (toDate && toDate < new Date().toISOString()) throw new Error(`The end date ${toDate} is in the past`);
+        if (fromDate && toDate && toDate <= fromDate) throw new Error("The end must be after the start");
+        const current = await client.getVacation(acc.id);
+        return {
+          summary: `Out-of-office reply for ${mailbox} ${describePeriod(fromDate, toDate)}${current.isEnabled ? " (replaces the current one)" : ""}`,
+          details: { subject: subject ?? "(original subject with prefix)", message },
+          run: async () => {
+            await client.setVacation(acc.id, { isEnabled: true, fromDate, toDate, subject: subject ?? null, textBody: message, htmlBody: null });
+            return { mailbox, fromDate, toDate };
+          },
+        };
+      },
+    ),
+  );
+
+  server.registerTool(
+    "disable_out_of_office",
+    {
+      title: "Switch off an out-of-office reply",
+      description: "Switch off the automatic out-of-office reply of a mailbox. The text is kept and can be switched on again.",
+      inputSchema: { mailbox: z.string().email(), confirmToken },
+      annotations: CHANGE,
+    },
+    twoStep("disable_out_of_office", async ({ mailbox }: { mailbox: string }, dir) => {
+      const acc = dir.account(mailbox);
+      const current = await client.getVacation(acc.id);
+      if (!current.isEnabled) throw new Error(`${mailbox} has no out-of-office reply switched on`);
+      return {
+        summary: `Switch off the out-of-office reply of ${mailbox} (was: ${describePeriod(current.fromDate, current.toDate)})`,
+        run: async () => {
+          await client.setVacation(acc.id, { isEnabled: false });
+          return { mailbox, outOfOffice: "off" };
+        },
+      };
+    }),
   );
 
   server.registerTool(

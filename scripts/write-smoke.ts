@@ -79,6 +79,14 @@ try {
   r = await confirmed("remove_mailbox_forwarding", { mailbox: `test1@${domain}` });
   expect("remove_mailbox_forwarding", !r.isError && r.data.done, r.data);
 
+  r = await confirmed("set_out_of_office", { mailbox: `test1@${domain}`, message: "Smoke test – away.", until: "2099-12-31" });
+  expect("set_out_of_office", !r.isError && r.data.done, r.data);
+  r = await call("get_out_of_office", { mailbox: `test1@${domain}` });
+  expect("get_out_of_office", r.data.enabled === true && r.data.activeNow === true && r.data.toDate === "2099-12-31T23:59:59Z", r.data);
+  r = await confirmed("disable_out_of_office", { mailbox: `test1@${domain}` });
+  r = await call("get_out_of_office", { mailbox: `test1@${domain}` });
+  expect("disable_out_of_office", r.data.enabled === false, r.data);
+
   r = await confirmed("remove_alias", { alias: `info@${domain}` });
   expect("remove_alias", !r.isError && r.data.done, r.data);
   r = await confirmed("delete_forward", { address: `fw@${domain}` });

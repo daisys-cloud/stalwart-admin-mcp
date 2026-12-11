@@ -24,6 +24,7 @@ It talks to Stalwart's JMAP management API (`urn:stalwart:jmap`, `x:*` objects) 
 | `list_blocked_ips` | Blocked IPs / networks |
 | `list_mailing_lists` | Mailing lists |
 | `get_mailbox_forwarding` | Whether a mailbox forwards its mail (targets, copy kept, spam excluded) |
+| `get_out_of_office` | A mailbox's out-of-office reply: on/off, period, text |
 | `server_health` | External health check: PTR, TLS certificate expiry, ports, DNS blocklists, queue size – overall ok/warn/fail |
 | `mail_overview` | Dashboard statistics: per-domain mailboxes/aliases/forwards/storage, totals, largest mailboxes |
 
@@ -41,6 +42,7 @@ These tools are annotated `readOnlyHint: true`.
 | `delete_mailbox` | Delete a mailbox and its mail (refuses admin accounts) |
 | `unblock_ip` | Remove an IP / network from the block list and reload it |
 | `set_mailbox_forwarding` / `remove_mailbox_forwarding` | Forward a mailbox's incoming mail, with or without keeping a copy; spam is not forwarded by default |
+| `set_out_of_office` / `disable_out_of_office` | Automatic out-of-office reply, optionally for a period (standard JMAP vacation response, also visible to the user in webmail) |
 
 Every changing tool works in **two steps**: called without `confirmToken` it only validates and returns a preview plus a token; the same call with identical arguments and that token executes it. Tokens are HMAC-bound to tool and arguments and expire after 10 minutes, so a model cannot silently change what was previewed. Deleting domains is deliberately not offered.
 
@@ -126,7 +128,7 @@ SMOKE_DOMAIN=mcp-selftest.example.com npx tsx scripts/write-smoke.ts   # end-to-
 
 ## Roadmap
 
-- Out-of-office replies, quotas for existing mailboxes, enable/disable mailboxes
+- Quotas for existing mailboxes, enable/disable mailboxes
 - Domain-scoped access for tenant administrators
 
 Contributions welcome – please open an issue first for larger changes.

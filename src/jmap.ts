@@ -3,6 +3,7 @@
 
 export const JMAP_CORE = "urn:ietf:params:jmap:core";
 export const JMAP_STALWART = "urn:stalwart:jmap";
+export const JMAP_VACATION = "urn:ietf:params:jmap:vacationresponse";
 
 export type JmapObject = Record<string, unknown> & { id: string };
 
@@ -74,10 +75,10 @@ export class StalwartClient {
     return this.session;
   }
 
-  async call(calls: MethodCall[]): Promise<MethodResponse[]> {
+  async call(calls: MethodCall[], capabilities: string[] = []): Promise<MethodResponse[]> {
     const { apiUrl, accountId } = await this.getSession();
     const body = {
-      using: [JMAP_CORE, JMAP_STALWART],
+      using: [JMAP_CORE, JMAP_STALWART, ...capabilities],
       methodCalls: calls.map(([name, args, tag]) => [name, { accountId, ...args }, tag]),
     };
     const res = (await this.http(apiUrl, { method: "POST", body: JSON.stringify(body) })) as {
@@ -141,10 +142,37 @@ export class StalwartClient {
     }
   }
 
+  /** The vacation response (out-of-office reply) of an account – a standard JMAP singleton (RFC 8621). */
+  async getVacation(accountId: string): Promise<Vacation> {
+    const [[, res]] = await this.call([["VacationResponse/get", { accountId, ids: ["singleton"] }, "g"]], [JMAP_VACATION]);
+    const v = (res.list as Vacation[] | undefined)?.[0];
+    if (!v) throw new JmapError("Account has no vacation response object");
+    return v;
+  }
+
+  async setVacation(accountId: string, patch: Partial<Omit<Vacation, "id">>): Promise<void> {
+    const [[, res]] = await this.call(
+      [["VacationResponse/set", { accountId, update: { singleton: patch } }, "s"]],
+      [JMAP_VACATION],
+    );
+    const failed = (res.notUpdated as Record<string, unknown> | undefined)?.singleton;
+    if (failed || !(res.updated && "singleton" in (res.updated as object))) throw setError("update", "VacationResponse", failed);
+  }
+
   private async set(type: string, args: Record<string, unknown>, accountId?: string) {
     const [[, res]] = await this.call([[`${type}/set`, { ...(accountId ? { accountId } : {}), ...args }, "s"]]);
     return res;
   }
+}
+
+export interface Vacation {
+  id: string;
+  isEnabled: boolean;
+  fromDate: string | null;
+  toDate: string | null;
+  subject: string | null;
+  textBody: string | null;
+  htmlBody: string | null;
 }
 
 function setError(op: string, type: string, reason: unknown) {

@@ -122,6 +122,33 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
   );
 
   server.registerTool(
+    "get_out_of_office",
+    {
+      title: "Show a mailbox's out-of-office reply",
+      description: "Show whether a mailbox has an automatic out-of-office reply, for which period and with which text.",
+      inputSchema: { mailbox: z.string().email() },
+      annotations: READ_ONLY,
+    },
+    async ({ mailbox }) => {
+      const accounts = await client.list("x:Account");
+      const acc = accounts.find((a) => String(a.emailAddress).toLowerCase() === mailbox.toLowerCase());
+      if (!acc) return { ...json({ error: `${mailbox} is not a mailbox on this server (aliases: use find_address)` }), isError: true };
+      const v = await client.getVacation(acc.id);
+      const now = new Date().toISOString();
+      const activeNow = v.isEnabled && (!v.fromDate || v.fromDate <= now) && (!v.toDate || v.toDate > now);
+      return json({
+        mailbox,
+        enabled: v.isEnabled,
+        activeNow,
+        fromDate: v.fromDate,
+        toDate: v.toDate,
+        subject: v.subject,
+        message: v.textBody,
+      });
+    },
+  );
+
+  server.registerTool(
     "list_dkim_keys",
     {
       title: "List DKIM keys",

@@ -175,6 +175,37 @@ describe("mailbox forwarding", () => {
   });
 });
 
+describe("out-of-office", () => {
+  const vacation = () => fake.all("VacationResponse", account("anna@example.com")!.id)[0];
+
+  it("sets a reply for a period, shows it and switches it off again", async () => {
+    await confirmed("set_out_of_office", { mailbox: "anna@example.com", message: "Back on Monday.", from: "2099-01-02", until: "2099-01-10" });
+    expect(vacation()).toMatchObject({
+      isEnabled: true,
+      fromDate: "2099-01-02T00:00:00Z",
+      toDate: "2099-01-10T23:59:59Z",
+      textBody: "Back on Monday.",
+      subject: null,
+    });
+    expect(fake.all("VacationResponse")).toHaveLength(0); // not the management account
+
+    const shown = await call("get_out_of_office", { mailbox: "anna@example.com" });
+    expect(shown.data).toMatchObject({ enabled: true, activeNow: false, message: "Back on Monday." });
+
+    await confirmed("disable_out_of_office", { mailbox: "anna@example.com" });
+    expect(vacation()).toMatchObject({ isEnabled: false, textBody: "Back on Monday." });
+    expect((await call("disable_out_of_office", { mailbox: "anna@example.com" })).data.error).toMatch(/no out-of-office/);
+  });
+
+  it("accepts ISO date-times with offset and rejects invalid periods", async () => {
+    const res = await confirmed("set_out_of_office", { mailbox: "anna@example.com", message: "x", subject: "Away", until: "2099-03-01T18:00:00+04:00" });
+    expect(res.data.result).toMatchObject({ fromDate: null, toDate: "2099-03-01T14:00:00Z" });
+    expect((await call("set_out_of_office", { mailbox: "anna@example.com", message: "x", until: "2000-01-01" })).data.error).toMatch(/past/);
+    expect((await call("set_out_of_office", { mailbox: "anna@example.com", message: "x", from: "2099-02-01", until: "2099-01-01" })).data.error).toMatch(/after the start/);
+    expect((await call("set_out_of_office", { mailbox: "anna@example.com", message: "x", from: "next week" })).data.error).toMatch(/not a valid date/);
+  });
+});
+
 describe("read-only tools", () => {
   it("mail_overview counts mailboxes, aliases, forwards and storage per domain", async () => {
     const { data } = await call("mail_overview");

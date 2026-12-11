@@ -66,6 +66,10 @@ export class FakeStalwart {
 
   private method(type: string, method: string, args: Record<string, unknown>): Record<string, unknown> {
     const t = this.table(type);
+    // Every account has exactly one VacationResponse with id "singleton".
+    if (type.startsWith("VacationResponse") && !t.has("singleton")) {
+      t.set("singleton", { id: "singleton", isEnabled: false, fromDate: null, toDate: null, subject: null, textBody: null, htmlBody: null });
+    }
     if (method === "query") return { ids: [...t.keys()] };
     if (method === "get") {
       const ids = (args.ids as string[] | null) ?? [...t.keys()];
@@ -88,7 +92,11 @@ export class FakeStalwart {
         res.notUpdated = { ...(res.notUpdated as object), [id]: { type: "notFound" } };
         continue;
       }
-      for (const [p, v] of Object.entries(patch)) applyPatch(obj, p.split("/"), v);
+      for (const [p, v] of Object.entries(patch)) {
+        // JMAP: null on a top-level property sets it to null; null on a patch path into a map removes that entry.
+        if (!p.includes("/")) obj[p] = structuredClone(v);
+        else applyPatch(obj, p.split("/"), v);
+      }
       res.updated = { ...(res.updated as object), [id]: null };
     }
     for (const id of (args.destroy ?? []) as string[]) {
