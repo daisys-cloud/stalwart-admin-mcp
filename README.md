@@ -91,6 +91,33 @@ Note: forwarding addresses keep the original envelope sender (no SRS), so forwar
 | `STALWART_CONFIRM_SECRET` | Secret for confirmation tokens (default: random per process) |
 | `STALWART_HEALTH_NAMES` | Extra host names to check in `server_health`, comma-separated (e.g. a client-facing `mail.` name) |
 
+## Remote connector (Streamable HTTP + OAuth)
+
+`dist/http.js` serves the same tools over Streamable HTTP for use as a custom connector in Claude (claude.ai, Desktop, Cowork). **Stalwart itself is the OAuth authorization server**: the connector signs in at Stalwart (authorization code + PKCE), and every request runs with that user's token – no API key is stored on the MCP host.
+
+1. Register an OAuth client in Stalwart (as admin), e.g. with `stalwart-cli`:
+   ```json
+   {"clientId": "claude-mail-mcp",
+    "redirectUris": {"https://claude.ai/api/mcp/auth_callback": true, "https://claude.com/api/mcp/auth_callback": true},
+    "grantTypes": {"authorizationCode": true, "refreshToken": true},
+    "scopes": {"full": true}}
+   ```
+   (Stalwart's dynamic client registration only accepts loopback / private-scheme redirect URIs, so a pre-registered client is needed. Administration requires the `full` scope.)
+2. Run the server with direct TLS or behind a TLS reverse proxy:
+
+   | Variable | Meaning |
+   |---|---|
+   | `STALWART_URL` | Stalwart base URL (also the OAuth issuer) |
+   | `MCP_PUBLIC_URL` | Public URL of the MCP endpoint, e.g. `https://mcp.example.com/mcp` |
+   | `STALWART_CONFIRM_SECRET` | Required (stateless requests share it) |
+   | `MCP_ALLOWED_USERS` | Optional comma-separated allow-list of Stalwart user names |
+   | `STALWART_ENABLE_WRITE`, `STALWART_HEALTH_NAMES`, `PORT`, `HOST` | as above; default `127.0.0.1:8787` |
+   | `TLS_CERT_FILE`, `TLS_KEY_FILE` | Serve HTTPS directly (no proxy needed, e.g. on the mail server next to Stalwart on port 8443); `SIGHUP` reloads the certificate after renewal |
+   | `TRUST_PROXY` | `1` when running behind a reverse proxy on loopback |
+
+   The server publishes `/.well-known/oauth-protected-resource/<path>` pointing to Stalwart, answers unauthenticated requests with `401` + `WWW-Authenticate`, validates tokens by requesting the JMAP session from Stalwart (cached 60 s) and only accepts tokens with management access.
+3. In Claude: *Settings → Connectors → Add custom connector*, URL `https://mcp.example.com/mcp`, under *Advanced settings* enter the client ID (`claude-mail-mcp`, no secret).
+
 ## Security notes
 
 - Requests only go to `STALWART_URL` (the URL advertised in the JMAP session is ignored on purpose).
@@ -110,7 +137,6 @@ SMOKE_DOMAIN=mcp-selftest.example.com npx tsx scripts/write-smoke.ts   # end-to-
 ## Roadmap
 
 - Unblock IPs, mailbox forwarding via Sieve
-- Streamable HTTP transport with OAuth, for use as a remote connector (claude.ai, Claude Desktop/Cowork)
 
 ## License
 
