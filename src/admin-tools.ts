@@ -7,6 +7,9 @@ import { z } from "zod";
 import type { Confirmer } from "./confirm.js";
 import { parseZoneFile } from "./dns.js";
 import { forwardingRule, loadRules } from "./forwarding.js";
+import { describeLock, lockedPermissions, lockState } from "./lock.js";
+import { MB, quotaUsage, toMb } from "./quota.js";
+import { describeQueuedMessage } from "./queue.js";
 import { describePeriod, toUtcDate } from "./vacation.js";
 import type { JmapObject, StalwartClient } from "./jmap.js";
 
@@ -386,11 +389,12 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
     },
     twoStep("delete_mailbox", async ({ address }: { address: string }, dir) => {
       const acc = dir.account(address);
-      if ((acc.roles as { "@type"?: string } | undefined)?.["@type"] === "Admin") {
-        throw new Error(`${address} is an administrator account – delete it in the Stalwart web interface if really intended`);
+      const admin = adminReason(acc, dir.accounts);
+      if (admin) {
+        throw new Error(`${address} ${admin} – accounts with administrator rights are not deleted by this tool; use the Stalwart web interface if really intended`);
       }
       const aliases = dir.aliasesOf(acc).map(([, a]) => `${a.name}@${dir.domainName(a.domainId)}`);
-      const mb = Math.round(Number(acc.usedDiskQuota ?? 0) / 1e5) / 10;
+      const mb = toMb(Number(acc.usedDiskQuota ?? 0));
       return {
         summary: `PERMANENTLY delete mailbox ${address} with ${mb} MB of stored mail${aliases.length ? ` and aliases ${aliases.join(", ")}` : ""}. This cannot be undone.`,
         details: { storedMb: mb, aliases },
@@ -561,6 +565,186 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       };
     }),
   );
+  server.registerTool(
+    "set_mailbox_quota",
+    {
+      title: "Set a mailbox's storage limit",
+      description:
+        "Set, change or remove the storage limit of a mailbox. When the limit is reached, new mail is rejected and the sender gets a bounce. 1 MB = 1,048,576 bytes, 1 GB = 1024 MB. Use list_quota_usage to see current usage.",
+      inputSchema: {
+        mailbox: z.string().email(),
+        size: z.number().positive().max(1_000_000).optional().describe("New limit in `unit`; leave out together with remove=true to remove the limit"),
+        unit: z.enum(["MB", "GB"]).default("MB"),
+        remove: z.boolean().default(false).describe("true: remove the limit (unlimited storage)"),
+        confirmToken,
+      },
+      annotations: CHANGE,
+    },
+    twoStep(
+      "set_mailbox_quota",
+      async ({ mailbox, size, unit, remove }: { mailbox: string; size?: number; unit: "MB" | "GB"; remove: boolean }, dir) => {
+        if (remove === (size !== undefined)) throw new Error("Give either size (new limit) or remove=true, not both and not neither");
+        const acc = dir.account(mailbox);
+        const usage = quotaUsage(acc);
+        const used = Number(acc.usedDiskQuota ?? 0);
+        const bytes = size !== undefined ? Math.round(size * (unit === "GB" ? 1024 : 1) * MB) : null;
+        if (!remove && bytes === Number((acc.quotas as Record<string, number> | undefined)?.maxDiskQuota ?? 0)) {
+          throw new Error(`${mailbox} already has a limit of ${usage.quotaMb} MB`);
+        }
+        if (remove && usage.quotaMb === null) throw new Error(`${mailbox} has no storage limit`);
+        const percentNew = bytes ? Math.round((used / bytes) * 1000) / 10 : null;
+        const warnings = bytes && bytes <= used
+          ? [`The new limit is below the storage already used (${usage.usedMb} MB): the mailbox is full at once and new mail will be rejected until mail is deleted.`]
+          : percentNew !== null && percentNew >= 80
+            ? [`The mailbox would already be at ${percentNew} % of the new limit.`]
+            : [];
+        const now = usage.quotaMb === null ? "unlimited" : `${usage.quotaMb} MB`;
+        const next = bytes ? `${toMb(bytes)} MB` : "unlimited";
+        return {
+          summary: `Storage limit of ${mailbox}: ${now} → ${next} (used: ${usage.usedMb} MB${percentNew !== null ? `, ${percentNew} % of the new limit` : ""})`,
+          details: { usedMb: usage.usedMb, currentLimitMb: usage.quotaMb, newLimitMb: bytes ? toMb(bytes) : null, percentOfNewLimit: percentNew, warnings },
+          run: async () => {
+            const { maxDiskQuota: _, ...other } = (acc.quotas ?? {}) as Record<string, number>;
+            await client.update("x:Account", acc.id, { quotas: bytes ? { ...other, maxDiskQuota: bytes } : other });
+            return { mailbox, limitMb: bytes ? toMb(bytes) : null };
+          },
+        };
+      },
+    ),
+  );
+
+  server.registerTool(
+    "disable_mailbox",
+    {
+      title: "Lock a mailbox",
+      description:
+        "Lock a mailbox: nobody can log in any more (password, app passwords; webmail, mail apps, all protocols). Stored mail is kept. By default new mail still arrives; with rejectIncoming=true it is rejected and senders get a bounce. Administrator accounts cannot be locked. Undo with enable_mailbox.",
+      inputSchema: {
+        mailbox: z.string().email(),
+        rejectIncoming: z.boolean().default(false).describe("Also reject incoming mail (default: mail keeps arriving)"),
+        confirmToken,
+      },
+      annotations: CHANGE,
+    },
+    twoStep("disable_mailbox", async ({ mailbox, rejectIncoming }: { mailbox: string; rejectIncoming: boolean }, dir) => {
+      const acc = dir.account(mailbox);
+      const admin = adminReason(acc, dir.accounts);
+      if (admin) throw new Error(`${mailbox} ${admin} – accounts with administrator rights cannot be locked with this tool`);
+      const current = lockState(acc);
+      const want = { loginBlocked: true, incomingBlocked: rejectIncoming || current.incomingBlocked };
+      if (current.loginBlocked && current.incomingBlocked === want.incomingBlocked) throw new Error(`${mailbox} is already ${describeLock(current)}`);
+      return {
+        summary: `Lock ${mailbox}: no login any more${want.incomingBlocked ? ", incoming mail is rejected (senders get a bounce)" : ", new mail still arrives"}; stored mail is kept`,
+        details: { before: describeLock(current), after: describeLock(want) },
+        run: async () => {
+          await client.update("x:Account", acc.id, { permissions: lockedPermissions(acc, want) });
+          return { mailbox, status: describeLock(want) };
+        },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "enable_mailbox",
+    {
+      title: "Unlock a mailbox",
+      description: "Undo disable_mailbox: login works again and incoming mail is accepted again. Other permission settings stay as they are.",
+      inputSchema: { mailbox: z.string().email(), confirmToken },
+      annotations: CHANGE,
+    },
+    twoStep("enable_mailbox", async ({ mailbox }: { mailbox: string }, dir) => {
+      const acc = dir.account(mailbox);
+      const current = lockState(acc);
+      if (!current.loginBlocked && !current.incomingBlocked) throw new Error(`${mailbox} is not locked`);
+      const want = { loginBlocked: false, incomingBlocked: false };
+      return {
+        summary: `Unlock ${mailbox} (currently ${describeLock(current)}): login and incoming mail work again`,
+        run: async () => {
+          await client.update("x:Account", acc.id, { permissions: lockedPermissions(acc, want) });
+          return { mailbox, status: describeLock(want) };
+        },
+      };
+    }),
+  );
+
+  async function queuedMessage(id: string) {
+    const [m] = await client.get("x:QueuedMessage", [id]);
+    if (!m) throw new Error(`No message with id ${id} in the queue (it may have been delivered or removed meanwhile) – see list_queue`);
+    const d = describeQueuedMessage(m);
+    return { m, d, label: `from ${d.from ?? "?"} to ${d.recipients.map((r) => r.address).join(", ")}, ${d.sizeMb} MB, queued ${d.ageHours ?? "?"} h ago` };
+  }
+
+  server.registerTool(
+    "retry_queued_message",
+    {
+      title: "Retry a queued message now",
+      description: "Try to deliver a message from the delivery queue right away instead of waiting for the next scheduled attempt (id from list_queue).",
+      inputSchema: { id: z.string().min(1), confirmToken },
+      annotations: CHANGE,
+    },
+    twoStep("retry_queued_message", async ({ id }: { id: string }) => {
+      const { d, label } = await queuedMessage(id);
+      return {
+        summary: `Retry delivery now: message ${label}`,
+        details: d,
+        run: async () => {
+          // Same as "Retry Now" in Stalwart's web interface: a next-retry time in the past makes the queue pick it up at once.
+          await client.update("x:QueuedMessage", id, { nextRetry: "2000-01-01T00:00:00Z" });
+          return { id, retry: "scheduled now" };
+        },
+      };
+    }),
+  );
+
+  server.registerTool(
+    "cancel_queued_message",
+    {
+      title: "Cancel a queued message",
+      description:
+        "Remove a message from the delivery queue: it will not be delivered to any of its remaining recipients. Cannot be undone (id from list_queue).",
+      inputSchema: { id: z.string().min(1), confirmToken },
+      annotations: DESTRUCTIVE,
+    },
+    twoStep("cancel_queued_message", async ({ id }: { id: string }) => {
+      const { d, label } = await queuedMessage(id);
+      return {
+        summary: `Cancel delivery of message ${label}. It will not be delivered; this cannot be undone.`,
+        details: d,
+        run: async () => {
+          await client.destroy("x:QueuedMessage", id);
+          return { id, cancelled: true };
+        },
+      };
+    }),
+  );
+}
+
+type Roles = { "@type"?: string } | undefined;
+type PermissionList = { enabledPermissions?: Record<string, boolean> } | undefined;
+
+function elevatedPermissions(obj: JmapObject) {
+  return Object.keys((obj.permissions as PermissionList)?.enabledPermissions ?? {}).filter((p) => p.startsWith("sys") || p === "impersonate");
+}
+
+/**
+ * Why an account may have administrator rights, or undefined for a plain user. Deliberately conservative: the admin
+ * role, custom roles (which may grant anything), extra management permissions, or such roles/permissions on one of
+ * the account's groups all count.
+ */
+function adminReason(account: JmapObject, accounts: JmapObject[]): string | undefined {
+  const role = (account.roles as Roles)?.["@type"];
+  if (role === "Admin") return "is an administrator account";
+  if (role === "Custom") return "has custom roles that may include administrator rights";
+  const elevated = elevatedPermissions(account);
+  if (elevated.length) return `has administrative permissions (${elevated.join(", ")})`;
+  for (const groupId of Object.keys((account.memberGroupIds ?? {}) as object)) {
+    const group = accounts.find((a) => a.id === groupId);
+    const name = String(group?.emailAddress ?? groupId);
+    if (!group) return `is member of group ${name}, which could not be checked for administrator rights`;
+    if ((group.roles as Roles)?.["@type"] === "Custom") return `is member of group ${name} with custom roles that may include administrator rights`;
+    if (elevatedPermissions(group).length) return `is member of group ${name} with administrative permissions`;
+  }
+  return undefined;
 }
 
 function nextKey(entries: [string, unknown][]) {

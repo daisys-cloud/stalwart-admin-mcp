@@ -4,7 +4,8 @@ import { promises as dns } from "node:dns";
 import net from "node:net";
 import tls from "node:tls";
 
-export type Status = "ok" | "warn" | "fail";
+/** "info": a hint that does not affect the overall status (e.g. a check that cannot be run from this network). */
+export type Status = "ok" | "info" | "warn" | "fail";
 export interface Check {
   check: string;
   status: Status;
@@ -19,6 +20,8 @@ publicResolver.setServers(["1.1.1.1", "9.9.9.9"]);
 const TLS_PORTS = [993, 465, 443];
 const TCP_PORTS = [25, 587, 143, 4190];
 const CERT_WARN_DAYS = 14;
+// A well-known mail server to tell "our port 25 is down" from "this network blocks outbound port 25".
+const PORT25_REFERENCE = "gmail.com";
 const DNSBLS = [
   "zen.spamhaus.org",
   "bl.spamcop.net",
@@ -95,22 +98,30 @@ function checkTls(name: string, port: number): Promise<Check> {
   });
 }
 
-function checkTcp(host: string, port: number): Promise<Check> {
+function connectTcp(host: string, port: number): Promise<string | null> {
   return new Promise((resolve) => {
     const sock = net.connect({ host, port, timeout: 8000 }, () => {
       sock.end();
-      resolve({ check: `TCP ${host}:${port}`, status: "ok", detail: "reachable" });
+      resolve(null);
     });
     sock.on("timeout", () => sock.destroy(new Error("timeout")));
-    sock.on("error", (e) =>
-      resolve({
-        check: `TCP ${host}:${port}`,
-        // Many networks block outbound port 25, so an unreachable 25 is only a warning from here.
-        status: port === 25 ? "warn" : "fail",
-        detail: `${e.message}${port === 25 ? " (outbound port 25 may be blocked on this network)" : ""}`,
-      }),
-    );
+    sock.on("error", (e) => resolve(e.message));
   });
+}
+
+async function checkTcp(host: string, port: number): Promise<Check> {
+  const check = `TCP ${host}:${port}`;
+  const error = await connectTcp(host, port);
+  if (!error) return { check, status: "ok", detail: "reachable" };
+  if (port !== 25) return { check, status: "fail", detail: error };
+  // Many networks block outbound port 25. Only if a well-known mail server is unreachable as well is this a property
+  // of the network we check from; if that one answers, our server's port 25 is really not reachable.
+  const mx = await publicResolver.resolveMx(PORT25_REFERENCE).catch(() => []);
+  const reference = mx.sort((a, b) => a.priority - b.priority)[0]?.exchange;
+  const referenceError = reference ? await connectTcp(reference, 25) : "no MX found";
+  return referenceError
+    ? { check, status: "info", detail: `${error} – not checkable from here: this network blocks outbound port 25 (${PORT25_REFERENCE} unreachable too)` }
+    : { check, status: "fail", detail: `${error} (other mail servers are reachable on port 25 from here)` };
 }
 
 async function checkDnsbls(ip: string): Promise<Check[]> {
@@ -123,8 +134,12 @@ async function checkDnsbls(ip: string): Promise<Check[]> {
       const listed = answers.filter((a) => a.startsWith("127.") && !a.startsWith("127.255.255."));
       return {
         check: `DNSBL ${bl} ${ip}`,
-        status: listed.length ? "fail" : refused ? "warn" : "ok",
-        detail: listed.length ? `LISTED (${listed.join(", ")})` : refused ? "query refused by list" : "not listed",
+        status: listed.length ? "fail" : refused ? "info" : "ok",
+        detail: listed.length
+          ? `LISTED (${listed.join(", ")})`
+          : refused
+            ? "not checkable from here: the list refuses queries via this DNS resolver"
+            : "not listed",
       } satisfies Check;
     }),
   );

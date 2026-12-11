@@ -15,18 +15,22 @@ It talks to Stalwart's JMAP management API (`urn:stalwart:jmap`, `x:*` objects) 
 | Tool | What it does |
 |---|---|
 | `list_domains` | Domains with certificate, DKIM and DNS management mode |
-| `list_accounts` | Accounts with primary address and aliases, optionally per domain |
+| `list_accounts` | Accounts with primary address, aliases, status (active/locked) and storage, optionally per domain |
 | `find_address` | Which account receives a given address (primary or alias) |
 | `list_dkim_keys` | DKIM selectors, algorithms and rotation stage (never private keys) |
 | `get_dns_records` | DNS records Stalwart expects for a domain (TLSA/CAA optional) |
 | `check_dns` | Resolves those records in public DNS and reports ok / missing / different |
-| `list_queue` | Outbound delivery queue |
+| `list_queue` | Outbound delivery queue: sender, age, per recipient status and last answer of the receiving server |
+| `get_queued_message` | One queued message in detail: attempts, next attempt, expiry per recipient |
+| `list_quota_usage` | Storage used against the limit per mailbox: at or above a threshold (default 80 %), without limit, rest |
 | `list_blocked_ips` | Blocked IPs / networks |
 | `list_mailing_lists` | Mailing lists |
 | `get_mailbox_forwarding` | Whether a mailbox forwards its mail (targets, copy kept, spam excluded) |
 | `get_out_of_office` | A mailbox's out-of-office reply: on/off, period, text |
-| `server_health` | External health check: PTR, TLS certificate expiry, ports, DNS blocklists, queue size – overall ok/warn/fail |
-| `mail_overview` | Dashboard statistics: per-domain mailboxes/aliases/forwards/storage, totals, largest mailboxes |
+| `server_health` | External health check: PTR, TLS certificate expiry, ports, DNS blocklists, queue size, mailboxes ≥ 80 % full – overall ok/warn/fail; checks that cannot run from the current network are reported as `info` and do not change the overall status |
+| `mail_overview` | Dashboard statistics: per-domain mailboxes/aliases/forwards/storage, totals, largest mailboxes with limit and percent |
+
+Storage figures are in MB of 1,048,576 bytes throughout.
 
 These tools are annotated `readOnlyHint: true`.
 
@@ -39,12 +43,17 @@ These tools are annotated `readOnlyHint: true`.
 | `reset_mailbox_password` | New random password, returned once |
 | `add_alias` / `remove_alias` | Extra addresses delivering into a mailbox |
 | `create_forward` / `update_forward` / `delete_forward` | Addresses without mailbox that forward to internal or external recipients (Stalwart mailing lists) |
-| `delete_mailbox` | Delete a mailbox and its mail (refuses admin accounts) |
+| `delete_mailbox` | Delete a mailbox and its mail (refuses accounts that may have administrator rights) |
 | `unblock_ip` | Remove an IP / network from the block list and reload it |
 | `set_mailbox_forwarding` / `remove_mailbox_forwarding` | Forward a mailbox's incoming mail, with or without keeping a copy; spam is not forwarded by default |
 | `set_out_of_office` / `disable_out_of_office` | Automatic out-of-office reply, optionally for a period (standard JMAP vacation response, also visible to the user in webmail) |
+| `set_mailbox_quota` | Set, change or remove a mailbox's storage limit (MB or GB); the preview shows old → new and the usage in percent of the new limit, and warns if the limit is below the current usage |
+| `disable_mailbox` / `enable_mailbox` | Lock a mailbox (no login on any protocol; optionally also reject incoming mail) and unlock it again; refuses accounts that may have administrator rights |
+| `retry_queued_message` / `cancel_queued_message` | Deliver a queued message now, or remove it from the queue |
 
 Every changing tool works in **two steps**: called without `confirmToken` it only validates and returns a preview plus a token; the same call with identical arguments and that token executes it. Tokens are HMAC-bound to tool and arguments and expire after 10 minutes, so a model cannot silently change what was previewed. Deleting domains is deliberately not offered.
+
+Locking uses the account's permissions (Stalwart 1.x has no "disabled" flag): `authenticate`, `authenticateWithAlias` and the IMAP, POP3 and ManageSieve sign-in permissions are added to the disabled permissions, with `rejectIncoming` also `emailReceive`. Other permission settings of the account are kept. Locking and deleting refuse every account that may have administrator rights: the admin role, custom roles, management permissions, or such roles/permissions on one of its groups.
 
 Mailbox forwarding uses Stalwart's per-account mail rules (one rule named *Forwarding (managed by stalwart-admin-mcp)*; other rules of the user are left alone and shown as warnings). Forwarded mail is sent with the mailbox as envelope sender, so SPF passes at the receiver.
 
@@ -128,7 +137,8 @@ SMOKE_DOMAIN=mcp-selftest.example.com npx tsx scripts/write-smoke.ts   # end-to-
 
 ## Roadmap
 
-- Quotas for existing mailboxes, enable/disable mailboxes
+- Delivery history per message and failed logins per account (in the free edition only partly available via the server log)
+- Received DMARC and TLS reports
 - Domain-scoped access for tenant administrators
 
 Contributions welcome – please open an issue first for larger changes.

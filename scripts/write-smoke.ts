@@ -4,6 +4,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { readFileSync } from "node:fs";
+import tls from "node:tls";
 import { StalwartClient } from "../src/jmap.js";
 
 const domain = process.env.SMOKE_DOMAIN;
@@ -32,6 +33,42 @@ function expect(label: string, ok: boolean, info?: unknown) {
   if (!ok) failed++;
   console.log(`${ok ? "ok  " : "FAIL"} ${label}${ok ? "" : ` ${JSON.stringify(info)}`}`);
 }
+/** Talks a line-based protocol over implicit TLS: sends each command after the previous answer, returns all answers. */
+function tlsDialog(host: string, port: number, commands: string[], done: (line: string) => boolean): Promise<string[]> {
+  return new Promise((resolve, reject) => {
+    const answers: string[] = [];
+    let buffer = "";
+    let next = 0;
+    const sock = tls.connect({ host, port, servername: host, timeout: 15000 }, () => {});
+    sock.on("data", (chunk) => {
+      buffer += chunk.toString();
+      const lines = buffer.split("\r\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!done(line)) continue;
+        answers.push(line);
+        if (next < commands.length) sock.write(`${commands[next++]}\r\n`);
+        else sock.end();
+      }
+    });
+    sock.on("timeout", () => sock.destroy(new Error("timeout")));
+    sock.on("error", reject);
+    sock.on("close", () => resolve(answers));
+  });
+}
+/** IMAP LOGIN on port 993; true if the server accepts the credentials. */
+async function imapLogin(host: string, user: string, password: string) {
+  const quote = (s: string) => `"${s.replace(/["\\]/g, "\\$&")}"`;
+  const answers = await tlsDialog(host, 993, [`a1 LOGIN ${quote(user)} ${quote(password)}`, "a2 LOGOUT"], (l) => /^(\* OK|a\d )/.test(l));
+  return answers.some((l) => /^a1 OK/.test(l));
+}
+/** SMTP AUTH PLAIN on port 465; true if the server accepts the credentials. */
+async function smtpLogin(host: string, user: string, password: string) {
+  const plain = Buffer.from(`\0${user}\0${password}`).toString("base64");
+  const answers = await tlsDialog(host, 465, ["EHLO write-smoke.invalid", `AUTH PLAIN ${plain}`, "QUIT"], (l) => /^\d{3} /.test(l));
+  return answers.some((l) => l.startsWith("235 "));
+}
+
 const mask = (d: Record<string, unknown>) => JSON.stringify(d, (k, v) => (/password/i.test(k) ? "***" : v));
 
 try {
@@ -86,6 +123,41 @@ try {
   r = await confirmed("disable_out_of_office", { mailbox: `test1@${domain}` });
   r = await call("get_out_of_office", { mailbox: `test1@${domain}` });
   expect("disable_out_of_office", r.data.enabled === false, r.data);
+
+  r = await confirmed("set_mailbox_quota", { mailbox: `test1@${domain}`, size: 200 });
+  expect("set_mailbox_quota changes the limit", !r.isError && r.data.result?.limitMb === 200, r.data);
+  r = await call("list_quota_usage", { domain });
+  expect("list_quota_usage sees the new limit", r.data.belowThreshold?.[0]?.quotaMb === 200, r.data);
+  r = await confirmed("set_mailbox_quota", { mailbox: `test1@${domain}`, remove: true });
+  r = await call("list_quota_usage", { domain });
+  expect("set_mailbox_quota removes the limit", r.data.withoutLimit?.[0]?.quotaMb === null, r.data);
+
+  // Locking: the generated password must stop working for a login and work again after unlocking.
+  r = await confirmed("reset_mailbox_password", { address: `test1@${domain}` });
+  const password = r.data.result?.newPassword as string;
+  const host = new URL(process.env.STALWART_URL!).hostname;
+  const user = `test1@${domain}`;
+  const logins = async () => ({
+    jmap: (await fetch(`${process.env.STALWART_URL}/jmap/session`, {
+      headers: { Authorization: `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}` },
+    })).status === 200,
+    imap: await imapLogin(host, user, password),
+    smtp: await smtpLogin(host, user, password),
+  });
+  let l = await logins();
+  expect(`logins work before locking ${JSON.stringify(l)}`, l.jmap && l.imap && l.smtp);
+  r = await confirmed("disable_mailbox", { mailbox: user });
+  expect("disable_mailbox", !r.isError && r.data.done, r.data);
+  l = await logins();
+  expect(`all logins are refused right after locking ${JSON.stringify(l)}`, !l.jmap && !l.imap && !l.smtp);
+  r = await call("list_accounts", { domain });
+  expect("list_accounts shows the lock", JSON.stringify(r.data).includes("locked (no login, mail still arrives)"), r.data);
+  r = await confirmed("enable_mailbox", { mailbox: user });
+  l = await logins();
+  expect(`logins work again after unlocking ${JSON.stringify(l)}`, !r.isError && l.jmap && l.imap && l.smtp);
+
+  r = await call("retry_queued_message", { id: "does-not-exist" });
+  expect("retry_queued_message explains an unknown id", r.isError && /No message with id/.test(r.data.error), r.data);
 
   r = await confirmed("remove_alias", { alias: `info@${domain}` });
   expect("remove_alias", !r.isError && r.data.done, r.data);

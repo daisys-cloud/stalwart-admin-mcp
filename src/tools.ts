@@ -4,6 +4,9 @@ import { checkZone, OPTIONAL_TYPES, parseZoneFile } from "./dns.js";
 import { loadRules } from "./forwarding.js";
 import { overall, runHealthChecks } from "./health.js";
 import type { JmapObject, StalwartClient } from "./jmap.js";
+import { describeLock, lockState } from "./lock.js";
+import { QUOTA_WARN_PERCENT, quotaUsage, toMb } from "./quota.js";
+import { describeQueuedMessage } from "./queue.js";
 
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: true } as const;
 
@@ -38,8 +41,8 @@ function summarizeAccount(a: JmapObject, domains: Map<string, string>) {
       (al) => `${al.name}@${domains.get(al.domainId) ?? "?"}${al.enable === false ? " (disabled)" : ""}`,
     ),
     roles: (a.roles as { "@type"?: string } | undefined)?.["@type"] ?? null,
-    usedDiskQuota: a.usedDiskQuota ?? null,
-    quotas: a.quotas ?? {},
+    status: describeLock(lockState(a)),
+    storage: quotaUsage(a),
     createdAt: a.createdAt,
   };
 }
@@ -74,7 +77,7 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
     {
       title: "List mail accounts",
       description:
-        "List user/group accounts with their primary address and aliases. Optionally restrict to one domain (e.g. example.com).",
+        "List user/group accounts with their primary address, aliases, status (active or locked) and storage (used MB, limit MB, percent; 1 MB = 1,048,576 bytes). Optionally restrict to one domain (e.g. example.com).",
       inputSchema: { domain: z.string().optional().describe("Only accounts of this domain") },
       annotations: READ_ONLY,
     },
@@ -223,11 +226,57 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
     "list_queue",
     {
       title: "List outbound mail queue",
-      description: "List messages waiting in the delivery queue (sender, recipients, next retry, last error).",
+      description:
+        "List messages waiting in the delivery queue: sender, age, next retry and per recipient the status and the last answer of the receiving server.",
       inputSchema: { limit: z.number().int().min(1).max(500).default(50) },
       annotations: READ_ONLY,
     },
-    async ({ limit }) => json(await client.list("x:QueuedMessage", { limit })),
+    async ({ limit }) => json((await client.list("x:QueuedMessage", { limit })).map((m) => describeQueuedMessage(m))),
+  );
+
+  server.registerTool(
+    "get_queued_message",
+    {
+      title: "Show one queued message",
+      description:
+        "Details of one message in the delivery queue (id from list_queue): every recipient with status, number of attempts, next attempt, expiry and the last answer of the receiving server.",
+      inputSchema: { id: z.string().min(1) },
+      annotations: READ_ONLY,
+    },
+    async ({ id }) => {
+      const [m] = await client.get("x:QueuedMessage", [id]);
+      if (!m) return { ...json({ error: `No message with id ${id} in the queue (it may have been delivered meanwhile)` }), isError: true };
+      return json(describeQueuedMessage(m));
+    },
+  );
+
+  server.registerTool(
+    "list_quota_usage",
+    {
+      title: "Mailbox storage and limits",
+      description:
+        "Storage used per mailbox against its limit, sorted by percent. Groups: mailboxes at or above the threshold (default 80 %), mailboxes without a limit, and the rest. 1 MB = 1,048,576 bytes.",
+      inputSchema: {
+        threshold: z.number().min(1).max(100).default(QUOTA_WARN_PERCENT).describe("Percent of the limit from which a mailbox is reported"),
+        domain: z.string().optional().describe("Only mailboxes of this domain"),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ threshold, domain }) => {
+      const [accounts, domains] = await Promise.all([client.list("x:Account"), domainNames(client)]);
+      const rows = accounts
+        .filter((a) => a["@type"] === "User")
+        .map((a) => ({ address: String(summarizeAccount(a, domains).address), ...quotaUsage(a) }))
+        .filter((r) => !domain || r.address.toLowerCase().endsWith(`@${domain.toLowerCase()}`));
+      const limited = rows.filter((r) => r.percent !== null).sort((a, b) => b.percent! - a.percent!);
+      return json({
+        threshold,
+        unit: "MB = 1,048,576 bytes",
+        atOrAboveThreshold: limited.filter((r) => r.percent! >= threshold),
+        withoutLimit: rows.filter((r) => r.percent === null).sort((a, b) => b.usedMb - a.usedMb),
+        belowThreshold: limited.filter((r) => r.percent! < threshold),
+      });
+    },
   );
 
   server.registerTool(
@@ -255,20 +304,32 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
     {
       title: "Mail server health check",
       description:
-        "Check the mail server from outside: reverse DNS, TLS certificates (expiry), reachable ports, DNS blocklists, and the size of the outbound queue. Returns overall status ok/warn/fail plus every single check – suitable for a dashboard.",
+        "Check the mail server from outside: reverse DNS, TLS certificates (expiry), reachable ports, DNS blocklists, the size of the outbound queue and mailboxes near their storage limit. Returns overall status ok/warn/fail plus every single check – suitable for a dashboard. Checks with status info are hints (e.g. a check that could not be run from this network) and do not change the overall status.",
       annotations: READ_ONLY,
     },
     async () => {
       const host = new URL(client.baseUrl).hostname;
-      const [checks, queue] = await Promise.all([
+      const [checks, queue, accounts] = await Promise.all([
         runHealthChecks(host, healthNames),
         client.list("x:QueuedMessage", { limit: 500 }).catch(() => null),
+        client.list("x:Account").catch(() => null),
       ]);
       if (queue) {
         checks.push({
           check: "Outbound queue",
           status: queue.length > 50 ? "fail" : queue.length > 10 ? "warn" : "ok",
           detail: `${queue.length} message(s) waiting`,
+        });
+      }
+      if (accounts) {
+        const full = accounts
+          .map((a) => ({ address: String(a.emailAddress ?? a.name), percent: quotaUsage(a).percent }))
+          .filter((r) => r.percent !== null && r.percent >= QUOTA_WARN_PERCENT)
+          .sort((a, b) => b.percent! - a.percent!);
+        checks.push({
+          check: `Mailboxes at or above ${QUOTA_WARN_PERCENT} % of their limit`,
+          status: full.some((r) => r.percent! >= 100) ? "fail" : full.length ? "warn" : "ok",
+          detail: full.length ? full.map((r) => `${r.address} ${r.percent} %`).join(", ") : "none",
         });
       }
       return json({ host, checkedAt: new Date().toISOString(), status: overall(checks), checks });
@@ -280,7 +341,7 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
     {
       title: "Mail server statistics",
       description:
-        "Statistics for a dashboard: per domain the number of mailboxes, aliases and forwarding addresses and the storage used, plus totals, largest mailboxes, queue size and blocked IPs.",
+        "Statistics for a dashboard: per domain the number of mailboxes, aliases and forwarding addresses and the storage used, plus totals, largest mailboxes (with limit and percent), queue size and blocked IPs. 1 MB = 1,048,576 bytes.",
       annotations: READ_ONLY,
     },
     async () => {
@@ -300,7 +361,7 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
         const row = perDomain.get(String(a.domainId));
         if (row) {
           row.mailboxes++;
-          row.storageMb += Number(a.usedDiskQuota ?? 0) / 1e6;
+          row.storageMb += Number(a.usedDiskQuota ?? 0);
         }
         for (const al of values<{ domainId: string }>(a.aliases)) {
           const r = perDomain.get(al.domainId);
@@ -311,8 +372,8 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
         const row = perDomain.get(String(l.domainId));
         if (row) row.forwards++;
       }
-      const rows = [...perDomain.values()].map((r) => ({ ...r, storageMb: Math.round(r.storageMb * 10) / 10 }));
-      const totalMb = rows.reduce((s, r) => s + r.storageMb, 0);
+      const totalBytes = [...perDomain.values()].reduce((s, r) => s + r.storageMb, 0);
+      const rows = [...perDomain.values()].map((r) => ({ ...r, storageMb: toMb(r.storageMb) }));
       return json({
         generatedAt: new Date().toISOString(),
         totals: {
@@ -320,19 +381,21 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
           mailboxes: users.length,
           aliases: rows.reduce((s, r) => s + r.aliases, 0),
           forwards: lists.length,
-          storageMb: Math.round(totalMb * 10) / 10,
+          storageMb: toMb(totalBytes),
           queuedMessages: queue.length,
           blockedIps: blocked.length,
         },
         domains: rows.sort((a, b) => a.domain.localeCompare(b.domain)),
         largestMailboxes: users
-          .map((a) => ({
-            address: a.emailAddress ?? `${a.name}@${names.get(String(a.domainId)) ?? "?"}`,
-            storageMb: Math.round(Number(a.usedDiskQuota ?? 0) / 1e5) / 10,
-            quotaMb: (a.quotas as Record<string, number> | undefined)?.maxDiskQuota
-              ? Math.round((a.quotas as Record<string, number>).maxDiskQuota / 1048576)
-              : null,
-          }))
+          .map((a) => {
+            const q = quotaUsage(a);
+            return {
+              address: a.emailAddress ?? `${a.name}@${names.get(String(a.domainId)) ?? "?"}`,
+              storageMb: q.usedMb,
+              quotaMb: q.quotaMb,
+              percent: q.percent,
+            };
+          })
           .sort((a, b) => b.storageMb - a.storageMb)
           .slice(0, 10),
       });

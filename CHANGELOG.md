@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0 – 2026-12-11
+
+- `list_quota_usage`: storage used against the limit per mailbox, grouped by a threshold (default 80 %)
+- `set_mailbox_quota`: set, change or remove a mailbox's storage limit, with a warning when the limit is below the current usage
+- `disable_mailbox` / `enable_mailbox`: lock a mailbox (no login; optionally reject incoming mail) via account permissions (general, IMAP, POP3 and ManageSieve sign-in)
+- `disable_mailbox` and `delete_mailbox` refuse every account that may have administrator rights: admin role, custom roles, management permissions, or such roles/permissions on one of its groups (before: only the admin role)
+- `get_queued_message`, `retry_queued_message`, `cancel_queued_message`; `list_queue` now shows per recipient the status and the last answer of the receiving server
+- `list_accounts` shows status (active/locked) and storage (used, limit, percent) instead of the raw `usedDiskQuota`/`quotas` fields
+- `server_health`: new check for mailboxes at or above 80 % of their limit; new status `info` for checks that cannot run from the current network (DNS blocklist refusing the resolver; port 25 when a well-known mail server is unreachable on port 25 too) – they no longer turn the overall status to `warn`. If other mail servers are reachable on port 25 but ours is not, that is now a `fail`.
+- Storage figures use one unit everywhere: MB = 1,048,576 bytes (`mail_overview` used 1,000,000 bytes for usage before, so its numbers are about 5 % lower now)
+
 ## 1.2.0 – 2026-12-11
 
 - `set_out_of_office` / `disable_out_of_office` / `get_out_of_office`: automatic out-of-office reply for a mailbox, optionally for a period (JMAP VacationResponse)

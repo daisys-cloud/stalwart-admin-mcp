@@ -25,6 +25,9 @@ const calls: [string, Record<string, unknown>][] = [
   ["get_dns_records", { domain }],
   ["check_dns", { domain }],
   ["list_queue", {}],
+  ["list_quota_usage", {}],
+  ["server_health", {}],
+  ["mail_overview", {}],
   ["list_blocked_ips", {}],
   ["list_mailing_lists", {}],
 ];
