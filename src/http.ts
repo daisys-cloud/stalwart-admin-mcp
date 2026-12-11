@@ -12,10 +12,10 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { registerAdminTools } from "./admin-tools.js";
 import { Confirmer } from "./confirm.js";
+import { envList, VERSION, withToolFilter } from "./config.js";
 import { JMAP_STALWART, StalwartClient } from "./jmap.js";
 import { registerTools } from "./tools.js";
 
-const VERSION = "0.3.0";
 const SCOPES = ["openid", "offline_access", "urn:stalwart:oauth:scope:full"];
 
 function env(name: string, fallback?: string): string {
@@ -27,9 +27,10 @@ function env(name: string, fallback?: string): string {
 const stalwartUrl = env("STALWART_URL").replace(/\/+$/, "");
 const publicUrl = env("MCP_PUBLIC_URL").replace(/\/+$/, ""); // e.g. https://mcp.example.com/mcp
 const confirmSecret = env("STALWART_CONFIRM_SECRET"); // must be stable: requests are stateless
-const allowedUsers = (process.env.MCP_ALLOWED_USERS ?? "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+const allowedUsers = envList("MCP_ALLOWED_USERS").map((u) => u.toLowerCase());
 const enableWrite = process.env.STALWART_ENABLE_WRITE === "1";
-const healthNames = (process.env.STALWART_HEALTH_NAMES ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+const healthNames = envList("STALWART_HEALTH_NAMES");
+const disabledTools = envList("STALWART_DISABLED_TOOLS");
 const port = Number(process.env.PORT ?? 8787);
 const host = process.env.HOST ?? "127.0.0.1";
 
@@ -94,8 +95,9 @@ async function handle(req: Request, res: Response) {
 
   const client = new StalwartClient({ baseUrl: stalwartUrl, token });
   const server = new McpServer({ name: "stalwart-admin-mcp", version: VERSION });
-  registerTools(server, client, healthNames);
-  if (enableWrite) registerAdminTools(server, client, confirmer);
+  const tools = withToolFilter(server, disabledTools);
+  registerTools(tools, client, healthNames);
+  if (enableWrite) registerAdminTools(tools, client, confirmer);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();

@@ -5,6 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StalwartClient } from "./jmap.js";
 import { registerAdminTools } from "./admin-tools.js";
 import { Confirmer } from "./confirm.js";
+import { envList, VERSION, withToolFilter } from "./config.js";
 import { registerTools } from "./tools.js";
 
 function readToken(): string {
@@ -22,11 +23,11 @@ async function main() {
     throw new Error("Set STALWART_URL to the server's https:// base URL, e.g. https://mail.example.com");
   }
   const client = new StalwartClient({ baseUrl: baseUrl!, token: readToken() });
-  const server = new McpServer({ name: "stalwart-admin-mcp", version: "0.2.0" });
-  const healthNames = (process.env.STALWART_HEALTH_NAMES ?? "").split(",").map((s) => s.trim()).filter(Boolean);
-  registerTools(server, client, healthNames);
+  const server = new McpServer({ name: "stalwart-admin-mcp", version: VERSION });
+  const tools = withToolFilter(server, envList("STALWART_DISABLED_TOOLS"));
+  registerTools(tools, client, envList("STALWART_HEALTH_NAMES"));
   if (process.env.STALWART_ENABLE_WRITE === "1") {
-    registerAdminTools(server, client, new Confirmer(process.env.STALWART_CONFIRM_SECRET));
+    registerAdminTools(tools, client, new Confirmer(process.env.STALWART_CONFIRM_SECRET));
   }
   await server.connect(new StdioServerTransport());
 }

@@ -399,6 +399,37 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       };
     }),
   );
+
+  server.registerTool(
+    "unblock_ip",
+    {
+      title: "Unblock an IP address",
+      description:
+        "Remove an IP address or network from the server's block list (e.g. a user's device that was locked out after failed logins). Takes effect immediately. Use list_blocked_ips to see the exact entries.",
+      inputSchema: {
+        address: z.string().min(2).describe("Entry exactly as listed by list_blocked_ips, e.g. 203.0.113.7 or 2001:db8:1::/64"),
+        confirmToken,
+      },
+      annotations: CHANGE,
+    },
+    twoStep("unblock_ip", async ({ address }: { address: string }) => {
+      const blocked = await client.list("x:BlockedIp");
+      const entry = blocked.find((b) => String(b.address).toLowerCase() === address.trim().toLowerCase());
+      if (!entry) {
+        const current = blocked.map((b) => String(b.address));
+        throw new Error(`${address} is not on the block list${current.length ? ` (entries: ${current.join(", ")})` : " (it is empty)"}`);
+      }
+      return {
+        summary: `Unblock ${String(entry.address)} (blocked since ${String(entry.createdAt ?? "?")}, reason: ${String(entry.reason ?? "?")}). If the cause persists the server may block it again.`,
+        run: async () => {
+          await client.destroy("x:BlockedIp", entry.id);
+          // Stalwart keeps the block list in memory; without a reload the deleted entry stays effective.
+          await client.create("x:Action", { "@type": "ReloadBlockedIps" });
+          return { unblocked: entry.address };
+        },
+      };
+    }),
+  );
 }
 
 function nextKey(entries: [string, unknown][]) {
