@@ -11,6 +11,11 @@ export interface Check {
   detail: string;
 }
 
+// Published DNS (A/AAAA/PTR) is looked up at public resolvers: on the mail server itself the local stub resolver and
+// /etc/hosts answer for its own name and addresses with local values instead of the published records.
+const publicResolver = new dns.Resolver({ timeout: 5000, tries: 2 });
+publicResolver.setServers(["1.1.1.1", "9.9.9.9"]);
+
 const TLS_PORTS = [993, 465, 443];
 const TCP_PORTS = [25, 587, 143, 4190];
 const CERT_WARN_DAYS = 14;
@@ -24,7 +29,7 @@ const DNSBLS = [
 ];
 
 export async function runHealthChecks(host: string, extraNames: string[] = []): Promise<Check[]> {
-  const [v4, v6] = await Promise.all([dns.resolve4(host).catch(() => []), dns.resolve6(host).catch(() => [])]);
+  const [v4, v6] = await Promise.all([publicResolver.resolve4(host).catch(() => []), publicResolver.resolve6(host).catch(() => [])]);
   const checks: Check[] = [];
   if (!v4.length) checks.push({ check: `DNS A ${host}`, status: "fail", detail: "no A record" });
 
@@ -43,8 +48,18 @@ export function overall(checks: Check[]): Status {
   return checks.some((c) => c.status === "fail") ? "fail" : checks.some((c) => c.status === "warn") ? "warn" : "ok";
 }
 
+
+function arpaName(ip: string): string {
+  if (net.isIPv4(ip)) return `${ip.split(".").reverse().join(".")}.in-addr.arpa`;
+  const groups = ip.split("::");
+  const head = groups[0] ? groups[0].split(":") : [];
+  const tail = groups.length > 1 && groups[1] ? groups[1].split(":") : [];
+  const full = [...head, ...Array(8 - head.length - tail.length).fill("0"), ...tail].map((g) => g.padStart(4, "0"));
+  return `${full.join("").split("").reverse().join(".")}.ip6.arpa`;
+}
+
 async function checkPtr(ip: string, host: string): Promise<Check> {
-  const names = await dns.reverse(ip).catch(() => [] as string[]);
+  const names = await publicResolver.resolvePtr(arpaName(ip)).catch(() => [] as string[]);
   const ok = names.some((n) => n.replace(/\.$/, "").toLowerCase() === host.toLowerCase());
   return {
     check: `PTR ${ip}`,
@@ -54,7 +69,7 @@ async function checkPtr(ip: string, host: string): Promise<Check> {
 }
 
 async function checkSameAddress(name: string, hostV4: string[]): Promise<Check> {
-  const ips = await dns.resolve4(name).catch(() => [] as string[]);
+  const ips = await publicResolver.resolve4(name).catch(() => [] as string[]);
   const ok = ips.length > 0 && ips.every((ip) => hostV4.includes(ip));
   return { check: `DNS A ${name}`, status: ok ? "ok" : "warn", detail: ips.join(", ") || "no A record" };
 }
