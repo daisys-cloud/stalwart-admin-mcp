@@ -8,6 +8,7 @@ First public release.
 - `STALWART_DISABLED_TOOLS`: switch off single tools
 - Tests for all changing tools against an in-memory JMAP fake, CI on Node 20/22/24
 - Health check looks up published DNS (A/AAAA/PTR) at public resolvers, so it gives correct results when running on the mail server itself
+- README: works with the free Community Edition, no Enterprise features used
 - Documentation: remote connector setup for Claude (OAuth client, reverse proxy examples), security policy
 
 ## 0.3.0

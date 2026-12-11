@@ -6,6 +6,7 @@ It talks to Stalwart's JMAP management API (`urn:stalwart:jmap`, `x:*` objects) 
 
 - Read-only tools by default; changing tools are opt-in and always two-step (preview → confirm).
 - Tested against **Stalwart 1.2.4**. Stalwart 0.x (the older REST management API) is not supported.
+- Uses only features of the free **Community Edition** (AGPL), so no Enterprise license is needed. It works with Enterprise servers too, but does not (yet) use Enterprise-only features such as live metrics, message tracing/delivery history or multi-tenancy – this is why `server_health` checks the server from outside and `mail_overview` counts objects instead of traffic.
 
 > This is an independent community project, not affiliated with or endorsed by Stalwart Labs.
 
