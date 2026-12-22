@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.2 – 2026-12-21
+
+- Every tool declares all four tool hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), classified per tool, and an input schema (empty for tools without parameters); a test checks this for all registered tools
+- Tests for `find_address`, `list_blocked_ips`, `list_dkim_keys`, `list_mailing_lists`, `get_dns_records`, `check_dns` and `server_health` (DNS and network checks mocked)
+- `zod` 3.25.76 → 4.6.7 (fixes GHSA-mrhx-c7xc-m3w5, memory exhaustion when validating oversized constrained collections). Tool input schemas now carry a pattern for e-mail fields and no longer state `additionalProperties: false`; unknown arguments were and are ignored.
+- README: M8ven badge
+
 ## 1.3.1 – 2026-12-11
 
 - `set_mailbox_quota`: corrected description – mail for a full mailbox is not rejected at once but kept in the delivery queue with a temporary error ("mailbox over quota"); the sender gets a bounce only when the queue gives up on it

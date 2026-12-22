@@ -13,8 +13,14 @@ import { describeQueuedMessage } from "./queue.js";
 import { describePeriod, toUtcDate } from "./vacation.js";
 import type { JmapObject, StalwartClient } from "./jmap.js";
 
-const CHANGE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true } as const;
-const DESTRUCTIVE = { ...CHANGE, destructiveHint: true } as const;
+/**
+ * Tool hints for a changing tool, always all four. destructive: may remove or overwrite data (not only add).
+ * idempotent: a second call with the same arguments has no further effect (e.g. because it is refused as a duplicate).
+ * The two-step confirmation does not change the classification.
+ */
+function hints(destructive: boolean, idempotent: boolean) {
+  return { readOnlyHint: false, destructiveHint: destructive, idempotentHint: idempotent, openWorldHint: true } as const;
+}
 const confirmToken = z
   .string()
   .optional()
@@ -156,7 +162,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
         postmasterMailbox: z.string().email().optional().describe("Existing mailbox that should receive postmaster@<domain>"),
         confirmToken,
       },
-      annotations: CHANGE,
+      annotations: hints(false, true),
     },
     twoStep("create_domain", async ({ domain, postmasterMailbox }: { domain: string; postmasterMailbox?: string }, dir) => {
       const name = domain.toLowerCase().replace(/\.$/, "");
@@ -198,7 +204,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
         quotaMb: z.number().int().min(1).max(1_000_000).optional().describe("Mailbox size limit in MB (default: unlimited)"),
         confirmToken,
       },
-      annotations: CHANGE,
+      annotations: hints(false, true),
     },
     twoStep("create_mailbox", async ({ address, displayName, quotaMb }: { address: string; displayName?: string; quotaMb?: number }, dir) => {
       const { local, domain } = splitAddress(address);
@@ -233,7 +239,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       title: "Reset a mailbox password",
       description: "Replace the password of a mailbox with a new random one, returned ONCE. Existing logins with the old password stop working.",
       inputSchema: { address: z.string().email(), confirmToken },
-      annotations: DESTRUCTIVE,
+      annotations: hints(true, false),
     },
     twoStep("reset_mailbox_password", async ({ address }: { address: string }, dir) => {
       const acc = dir.account(address);
@@ -262,7 +268,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       title: "Add an alias to a mailbox",
       description: "Make an additional address deliver into an existing mailbox (e.g. info@example.com → anna@example.com). The alias domain must exist on the server.",
       inputSchema: { mailbox: z.string().email(), alias: z.string().email(), confirmToken },
-      annotations: CHANGE,
+      annotations: hints(false, true),
     },
     twoStep("add_alias", async ({ mailbox, alias }: { mailbox: string; alias: string }, dir) => {
       const acc = dir.account(mailbox);
@@ -287,7 +293,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       title: "Remove an alias",
       description: "Stop accepting mail for an alias address (of a mailbox or a forwarding address). Mail to it will bounce afterwards.",
       inputSchema: { alias: z.string().email(), confirmToken },
-      annotations: DESTRUCTIVE,
+      annotations: hints(true, true),
     },
     twoStep("remove_alias", async ({ alias }: { alias: string }, dir) => {
       const o = dir.owner(alias);
@@ -312,7 +318,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       description:
         "Create an address without mailbox that forwards every message to one or more recipients (internal or external, e.g. info@example.com → owner@gmail.com).",
       inputSchema: { address: z.string().email(), recipients: recipientsSchema, description: z.string().max(100).optional(), confirmToken },
-      annotations: CHANGE,
+      annotations: hints(false, true),
     },
     twoStep(
       "create_forward",
@@ -342,7 +348,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       title: "Change forwarding recipients",
       description: "Replace the recipient list of an existing forwarding address.",
       inputSchema: { address: z.string().email(), recipients: recipientsSchema, confirmToken },
-      annotations: CHANGE,
+      annotations: hints(true, true),
     },
     twoStep("update_forward", async ({ address, recipients }: { address: string; recipients: string[] }, dir) => {
       const list = dir.forward(address);
@@ -365,7 +371,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       title: "Delete a forwarding address",
       description: "Delete a forwarding address (and its aliases). Mail to it will bounce afterwards.",
       inputSchema: { address: z.string().email(), confirmToken },
-      annotations: DESTRUCTIVE,
+      annotations: hints(true, true),
     },
     twoStep("delete_forward", async ({ address }: { address: string }, dir) => {
       const list = dir.forward(address);
@@ -385,7 +391,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       title: "Delete a mailbox",
       description: "Permanently delete a mailbox including all stored mail and its aliases. Cannot be undone.",
       inputSchema: { address: z.string().email(), confirmToken },
-      annotations: DESTRUCTIVE,
+      annotations: hints(true, true),
     },
     twoStep("delete_mailbox", async ({ address }: { address: string }, dir) => {
       const acc = dir.account(address);
@@ -416,7 +422,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
         address: z.string().min(2).describe("Entry exactly as listed by list_blocked_ips, e.g. 203.0.113.7 or 2001:db8:1::/64"),
         confirmToken,
       },
-      annotations: CHANGE,
+      annotations: hints(true, true),
     },
     twoStep("unblock_ip", async ({ address }: { address: string }) => {
       const blocked = await client.list("x:BlockedIp");
@@ -450,7 +456,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
         skipSpam: z.boolean().default(true).describe("Do not forward mail with a high spam score (recommended, protects the sender reputation)"),
         confirmToken,
       },
-      annotations: CHANGE,
+      annotations: hints(true, true),
     },
     twoStep(
       "set_mailbox_forwarding",
@@ -492,7 +498,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
         until: z.string().optional().describe("End, YYYY-MM-DD (until 23:59 UTC) or ISO 8601 date-time; default: until switched off"),
         confirmToken,
       },
-      annotations: CHANGE,
+      annotations: hints(true, true),
     },
     twoStep(
       "set_out_of_office",
@@ -524,7 +530,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       title: "Switch off an out-of-office reply",
       description: "Switch off the automatic out-of-office reply of a mailbox. The text is kept and can be switched on again.",
       inputSchema: { mailbox: z.string().email(), confirmToken },
-      annotations: CHANGE,
+      annotations: hints(false, true),
     },
     twoStep("disable_out_of_office", async ({ mailbox }: { mailbox: string }, dir) => {
       const acc = dir.account(mailbox);
@@ -546,7 +552,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       title: "Stop forwarding a mailbox",
       description: "Remove the forwarding set up with set_mailbox_forwarding. Mail is delivered into the mailbox again.",
       inputSchema: { mailbox: z.string().email(), confirmToken },
-      annotations: CHANGE,
+      annotations: hints(true, true),
     },
     twoStep("remove_mailbox_forwarding", async ({ mailbox }: { mailbox: string }, dir) => {
       const acc = dir.account(mailbox);
@@ -578,7 +584,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
         remove: z.boolean().default(false).describe("true: remove the limit (unlimited storage)"),
         confirmToken,
       },
-      annotations: CHANGE,
+      annotations: hints(true, true),
     },
     twoStep(
       "set_mailbox_quota",
@@ -624,7 +630,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
         rejectIncoming: z.boolean().default(false).describe("Also reject incoming mail (default: mail keeps arriving)"),
         confirmToken,
       },
-      annotations: CHANGE,
+      annotations: hints(false, true),
     },
     twoStep("disable_mailbox", async ({ mailbox, rejectIncoming }: { mailbox: string; rejectIncoming: boolean }, dir) => {
       const acc = dir.account(mailbox);
@@ -650,7 +656,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       title: "Unlock a mailbox",
       description: "Undo disable_mailbox: login works again and incoming mail is accepted again. Other permission settings stay as they are.",
       inputSchema: { mailbox: z.string().email(), confirmToken },
-      annotations: CHANGE,
+      annotations: hints(false, true),
     },
     twoStep("enable_mailbox", async ({ mailbox }: { mailbox: string }, dir) => {
       const acc = dir.account(mailbox);
@@ -680,7 +686,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       title: "Retry a queued message now",
       description: "Try to deliver a message from the delivery queue right away instead of waiting for the next scheduled attempt (id from list_queue).",
       inputSchema: { id: z.string().min(1), confirmToken },
-      annotations: CHANGE,
+      annotations: hints(false, false),
     },
     twoStep("retry_queued_message", async ({ id }: { id: string }) => {
       const { d, label } = await queuedMessage(id);
@@ -703,7 +709,7 @@ export function registerAdminTools(server: McpServer, client: StalwartClient, co
       description:
         "Remove a message from the delivery queue: it will not be delivered to any of its remaining recipients. Cannot be undone (id from list_queue).",
       inputSchema: { id: z.string().min(1), confirmToken },
-      annotations: DESTRUCTIVE,
+      annotations: hints(true, true),
     },
     twoStep("cancel_queued_message", async ({ id }: { id: string }) => {
       const { d, label } = await queuedMessage(id);

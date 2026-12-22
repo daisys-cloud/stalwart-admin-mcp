@@ -8,7 +8,8 @@ import { describeLock, lockState } from "./lock.js";
 import { QUOTA_WARN_PERCENT, quotaUsage, toMb } from "./quota.js";
 import { describeQueuedMessage } from "./queue.js";
 
-const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: true } as const;
+// All four hints explicitly; openWorldHint because every tool talks to a remote server (some also to public DNS).
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } as const;
 
 function json(data: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] };
@@ -53,6 +54,7 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
     {
       title: "List mail domains",
       description: "List all email domains configured on the Stalwart server with certificate, DKIM and DNS management mode.",
+      inputSchema: {},
       annotations: READ_ONLY,
     },
     async () => {
@@ -156,6 +158,7 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
     {
       title: "List DKIM keys",
       description: "List DKIM signing keys per domain with selector, algorithm and rotation stage (private keys are never returned).",
+      inputSchema: {},
       annotations: READ_ONLY,
     },
     async () => {
@@ -284,6 +287,7 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
     {
       title: "List blocked IP addresses",
       description: "List IP addresses or networks currently blocked by the server (e.g. after failed logins).",
+      inputSchema: {},
       annotations: READ_ONLY,
     },
     async () => json(await client.list("x:BlockedIp")),
@@ -294,6 +298,7 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
     {
       title: "List mailing lists",
       description: "List mailing lists / distribution lists and their recipients.",
+      inputSchema: {},
       annotations: READ_ONLY,
     },
     async () => json(await client.list("x:MailingList")),
@@ -305,6 +310,7 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
       title: "Mail server health check",
       description:
         "Check the mail server from outside: reverse DNS, TLS certificates (expiry), reachable ports, DNS blocklists, the size of the outbound queue and mailboxes near their storage limit. Returns overall status ok/warn/fail plus every single check – suitable for a dashboard. Checks with status info are hints (e.g. a check that could not be run from this network) and do not change the overall status.",
+      inputSchema: {},
       annotations: READ_ONLY,
     },
     async () => {
@@ -342,6 +348,7 @@ export function registerTools(server: McpServer, client: StalwartClient, healthN
       title: "Mail server statistics",
       description:
         "Statistics for a dashboard: per domain the number of mailboxes, aliases and forwarding addresses and the storage used, plus totals, largest mailboxes (with limit and percent), queue size and blocked IPs. 1 MB = 1,048,576 bytes.",
+      inputSchema: {},
       annotations: READ_ONLY,
     },
     async () => {

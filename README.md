@@ -1,10 +1,12 @@
 # stalwart-admin-mcp
 
+[![M8ven Score](https://m8ven.ai/badge/mcp/daisys-cloud-stalwart-admin-mcp-zqcyz9?v=1a6d5ad87c3640392a3ab1514c5e3da6)](https://m8ven.ai/mcp/daisys-cloud-stalwart-admin-mcp-zqcyz9?s=readme)
+
 An [MCP](https://modelcontextprotocol.io) server for administering a [Stalwart](https://stalw.art) mail server **v1.x** from Claude and other MCP clients.
 
 It talks to Stalwart's JMAP management API (`urn:stalwart:jmap`, `x:*` objects) – the same API the official WebUI and `stalwart-cli` use. Run it locally (stdio, with a scoped API key) or as a **remote connector** for claude.ai / Claude Desktop / Cowork (OAuth sign-in at Stalwart).
 
-- Read-only tools by default; changing tools are opt-in and always two-step (preview → confirm).
+- Read-only tools by default; changing tools are opt-in and always two-step (preview → confirm). Every tool declares an input schema and all four MCP tool hints (read-only, destructive, idempotent, open-world).
 - Tested against **Stalwart 1.2.4**. Stalwart 0.x (the older REST management API) is not supported.
 - Uses only features of the free **Community Edition** (AGPL), so no Enterprise license is needed. It works with Enterprise servers too, but does not (yet) use Enterprise-only features such as live metrics, message tracing/delivery history or multi-tenancy – this is why `server_health` checks the server from outside and `mail_overview` counts objects instead of traffic.
 
