@@ -3,6 +3,7 @@
 [![CI](https://github.com/daisys-cloud/stalwart-admin-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/daisys-cloud/stalwart-admin-mcp/actions/workflows/ci.yml)
 [![npm](https://img.shields.io/npm/v/stalwart-admin-mcp.svg)](https://www.npmjs.com/package/stalwart-admin-mcp)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![daisys-cloud/stalwart-admin-mcp MCP server](https://glama.ai/mcp/servers/daisys-cloud/stalwart-admin-mcp/badges/score.svg)](https://glama.ai/mcp/servers/daisys-cloud/stalwart-admin-mcp)
 [![M8ven Score](https://m8ven.ai/badge/mcp/daisys-cloud-stalwart-admin-mcp-zqcyz9?v=1a6d5ad87c3640392a3ab1514c5e3da6)](https://m8ven.ai/mcp/daisys-cloud-stalwart-admin-mcp-zqcyz9?s=readme)
 
 Run your self-hosted [Stalwart](https://stalw.art) mail server from Claude: domains, mailboxes, aliases, DNS, queue and health checks – read-only unless you switch on changes.
