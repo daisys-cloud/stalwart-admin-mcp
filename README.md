@@ -1,6 +1,7 @@
 # stalwart-admin-mcp
 
 [![CI](https://github.com/daisys-cloud/stalwart-admin-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/daisys-cloud/stalwart-admin-mcp/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/stalwart-admin-mcp.svg)](https://www.npmjs.com/package/stalwart-admin-mcp)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![M8ven Score](https://m8ven.ai/badge/mcp/daisys-cloud-stalwart-admin-mcp-zqcyz9?v=1a6d5ad87c3640392a3ab1514c5e3da6)](https://m8ven.ai/mcp/daisys-cloud-stalwart-admin-mcp-zqcyz9?s=readme)
 
