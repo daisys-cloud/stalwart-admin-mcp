@@ -1,8 +1,18 @@
 {
   "name": "stalwart-admin-mcp",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "description": "MCP server for administering Stalwart mail server v1.x via its JMAP management API",
+  "mcpName": "io.github.daisys-cloud/stalwart-admin-mcp",
   "license": "Apache-2.0",
+  "author": "daisys-cloud",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/daisys-cloud/stalwart-admin-mcp.git"
+  },
+  "homepage": "https://github.com/daisys-cloud/stalwart-admin-mcp#readme",
+  "bugs": {
+    "url": "https://github.com/daisys-cloud/stalwart-admin-mcp/issues"
+  },
   "type": "module",
   "bin": {
     "stalwart-admin-mcp": "dist/index.js",
@@ -11,23 +21,31 @@
   "files": [
     "dist",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": ">=20"
   },
   "scripts": {
     "build": "tsc",
+    "prepack": "npm run build",
     "dev": "tsx src/index.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [
     "mcp",
+    "mcp-server",
+    "model-context-protocol",
     "stalwart",
-    "mail",
+    "stalwart-mail",
+    "mail-server",
+    "email",
+    "email-administration",
     "jmap",
-    "model-context-protocol"
+    "self-hosted",
+    "claude"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 – 2026-12-26
+
+- Ready for npm and the MCP Registry: package `stalwart-admin-mcp` runs with `npx -y stalwart-admin-mcp` (stdio); `mcpName`, repository, homepage, issue tracker and keywords in `package.json`; the package contains only `dist`, README, LICENSE and CHANGELOG and is built on `npm pack`/`npm publish`
+- `server.json` for the official MCP Registry (npm package, stdio, `STALWART_URL` and `STALWART_TOKEN_FILE` required, `STALWART_ENABLE_WRITE` optional) and `glama.json`
+- README: one-line summary, CI and license badges, three-step quick start with npx, "Why this one?"
+- Test that package.json, server.json and the reported server version agree
+
 ## 1.3.2 – 2026-12-21
 
 - Every tool declares all four tool hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), classified per tool, and an input schema (empty for tools without parameters); a test checks this for all registered tools

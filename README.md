@@ -1,14 +1,39 @@
 # stalwart-admin-mcp
 
+[![CI](https://github.com/daisys-cloud/stalwart-admin-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/daisys-cloud/stalwart-admin-mcp/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![M8ven Score](https://m8ven.ai/badge/mcp/daisys-cloud-stalwart-admin-mcp-zqcyz9?v=1a6d5ad87c3640392a3ab1514c5e3da6)](https://m8ven.ai/mcp/daisys-cloud-stalwart-admin-mcp-zqcyz9?s=readme)
 
-An [MCP](https://modelcontextprotocol.io) server for administering a [Stalwart](https://stalw.art) mail server **v1.x** from Claude and other MCP clients.
+Run your self-hosted [Stalwart](https://stalw.art) mail server from Claude: domains, mailboxes, aliases, DNS, queue and health checks – read-only unless you switch on changes.
 
-It talks to Stalwart's JMAP management API (`urn:stalwart:jmap`, `x:*` objects) – the same API the official WebUI and `stalwart-cli` use. Run it locally (stdio, with a scoped API key) or as a **remote connector** for claude.ai / Claude Desktop / Cowork (OAuth sign-in at Stalwart).
+## Quick start
 
-- Read-only tools by default; changing tools are opt-in and always two-step (preview → confirm). Every tool declares an input schema and all four MCP tool hints (read-only, destructive, idempotent, open-world).
-- Tested against **Stalwart 1.2.4**. Stalwart 0.x (the older REST management API) is not supported.
-- Uses only features of the free **Community Edition** (AGPL), so no Enterprise license is needed. It works with Enterprise servers too, but does not (yet) use Enterprise-only features such as live metrics, message tracing/delivery history or multi-tenancy – this is why `server_health` checks the server from outside and `mail_overview` counts objects instead of traffic.
+1. **Create a read-only API key** in the Stalwart WebUI (*Account → Credentials → API Keys*, permissions see [Setup](#setup)) and save it to a file only you can read:
+
+   ```sh
+   pbpaste > ~/.config/stalwart-token && chmod 600 ~/.config/stalwart-token   # or paste it with an editor
+   ```
+
+2. **Add the server to your MCP client** – for Claude Code:
+
+   ```sh
+   claude mcp add stalwart \
+     --env STALWART_URL=https://mail.example.com \
+     --env STALWART_TOKEN_FILE=$HOME/.config/stalwart-token \
+     -- npx -y stalwart-admin-mcp
+   ```
+
+3. **Ask**, e.g. *"Is my mail server healthy?"*, *"Which DNS records are missing for example.com?"*, *"Which mailboxes are almost full?"*
+
+Other clients (`claude_desktop_config.json` etc.): command `npx`, args `["-y", "stalwart-admin-mcp"]`, same `env`. Requires Node.js 20 or newer.
+
+## Why this one?
+
+- **Administers the server, not a mailbox.** Domains, accounts, aliases, forwards, DKIM, DNS, delivery queue, blocked IPs, quotas – not reading or sending your own mail.
+- **Built for Stalwart 1.x.** It talks to the JMAP management API (`urn:stalwart:jmap`, `x:*` objects) – the same API the official WebUI and `stalwart-cli` use. Tested against **Stalwart 1.2.4**; Stalwart 0.x (the older REST management API) is not supported.
+- **Read-only by default.** Changing tools appear only with `STALWART_ENABLE_WRITE=1`, and each one is two-step: a preview first, then a signed confirmation. Every tool declares an input schema and all four MCP tool hints (read-only, destructive, idempotent, open-world).
+- **Sign-in through Stalwart.** As a remote connector for claude.ai / Claude Desktop / Cowork it uses Stalwart's own OAuth – no extra user database; locally it runs over stdio with a scoped API key.
+- **Free Community Edition only.** Uses only features of Stalwart's Community Edition (AGPL), so no Enterprise license is needed. It works with Enterprise servers too, but does not (yet) use Enterprise-only features such as live metrics, message tracing/delivery history or multi-tenancy – this is why `server_health` checks the server from outside and `mail_overview` counts objects instead of traffic.
 
 > This is an independent community project, not affiliated with or endorsed by Stalwart Labs.
 
@@ -69,29 +94,14 @@ Note: forwarding addresses keep the original envelope sender (no SRS), so forwar
    - Set an **expiration date**. Never use an `Inherit` key of an admin account.
    - The secret (`API_…`) is shown once – store it in a file readable only by you (`chmod 600`).
 
-2. **Build**
-
-   ```sh
-   npm ci && npm run build
-   ```
-
-3. **Register with Claude Code**
-
-   ```sh
-   claude mcp add stalwart \
-     --env STALWART_URL=https://mail.example.com \
-     --env STALWART_TOKEN_FILE=$HOME/.config/stalwart-token \
-     -- node /path/to/stalwart-admin-mcp/dist/index.js
-   ```
-
-   Or in any MCP client config (`claude_desktop_config.json` etc.):
+2. **Register with your MCP client** – via npx as in the [quick start](#quick-start), or in any client config:
 
    ```json
    {
      "mcpServers": {
        "stalwart": {
-         "command": "node",
-         "args": ["/path/to/stalwart-admin-mcp/dist/index.js"],
+         "command": "npx",
+         "args": ["-y", "stalwart-admin-mcp"],
          "env": {
            "STALWART_URL": "https://mail.example.com",
            "STALWART_TOKEN_FILE": "/Users/me/.config/stalwart-token"
@@ -100,6 +110,8 @@ Note: forwarding addresses keep the original envelope sender (no SRS), so forwar
      }
    }
    ```
+
+   **From source** instead: `npm ci && npm run build`, then use `node /path/to/stalwart-admin-mcp/dist/index.js` as the command.
 
 ### Configuration
 

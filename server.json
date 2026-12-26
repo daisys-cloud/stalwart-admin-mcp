@@ -1,0 +1,43 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.daisys-cloud/stalwart-admin-mcp",
+  "title": "Stalwart Admin",
+  "description": "Administer a Stalwart mail server v1.x: domains, mailboxes, DNS, queue, health. Read-only default.",
+  "repository": {
+    "url": "https://github.com/daisys-cloud/stalwart-admin-mcp",
+    "source": "github"
+  },
+  "version": "1.4.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "stalwart-admin-mcp",
+      "version": "1.4.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "STALWART_URL",
+          "description": "Base URL of the Stalwart server, e.g. https://mail.example.com",
+          "isRequired": true,
+          "format": "string"
+        },
+        {
+          "name": "STALWART_TOKEN_FILE",
+          "description": "Path to a file (chmod 600) containing a Stalwart API key with read permissions",
+          "isRequired": true,
+          "format": "filepath"
+        },
+        {
+          "name": "STALWART_ENABLE_WRITE",
+          "description": "Set to 1 to offer the changing tools (two-step confirmation; key needs write permissions)",
+          "isRequired": false,
+          "format": "string",
+          "choices": ["1"]
+        }
+      ]
+    }
+  ]
+}
